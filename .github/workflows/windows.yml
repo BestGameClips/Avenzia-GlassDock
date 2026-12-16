@@ -2,7 +2,7 @@ name: Windows x64
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'Cargo.*', 'setup.iss', 'scripts/**']
+    paths: ['src/**', 'Cargo.*', 'setup.iss', 'setup.wxs', 'scripts/**', '.github/workflows/windows.yml']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -24,7 +24,7 @@ jobs:
       - run: cargo build --release --locked
       - name: Test du bureau et consommation
         run: ./scripts/smoke.ps1
-      - name: Installer et archive portable
+      - name: Installeurs EXE et MSI, archive portable
         shell: pwsh
         run: |
           $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
@@ -35,6 +35,11 @@ jobs:
           if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc "/DVersion=$v" setup.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup' }
+          dotnet tool install wix --version 5.0.2 --tool-path "$env:RUNNER_TEMP/wix"
+          if ($LASTEXITCODE -ne 0) { throw 'Installation de WiX' }
+          & "$env:RUNNER_TEMP/wix/wix.exe" build setup.wxs -arch x64 -culture fr-FR -d "Version=$v" -o dist/Avenzia-GlassDock.msi
+          if ($LASTEXITCODE -ne 0) { throw 'Paquet MSI' }
+          Remove-Item dist/*.wixpdb -ErrorAction SilentlyContinue
           Set-Content dist/version.txt $v -Encoding ascii
           Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
@@ -48,6 +53,15 @@ jobs:
           if ($setup.ExitCode -ne 0 -or !(Test-Path "$dir/Avenzia-GlassDock.exe")) { throw 'Installation' }
           $remove = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
           if ($remove.ExitCode -ne 0 -or (Test-Path "$dir/Avenzia-GlassDock.exe")) { throw 'Désinstallation' }
+      - name: Installation et désinstallation du MSI
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path dist/Avenzia-GlassDock.msi).Path
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs/AvenziaGlassDockMSI/Avenzia-GlassDock.exe'
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -PassThru -Wait
+          if ($install.ExitCode -ne 0 -or !(Test-Path $exe)) { throw "Installation MSI ($($install.ExitCode))" }
+          $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru -Wait
+          if ($remove.ExitCode -ne 0 -or (Test-Path $exe)) { throw "Désinstallation MSI ($($remove.ExitCode))" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows

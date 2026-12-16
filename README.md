@@ -6,7 +6,7 @@ Dock indépendant en Rust pour Windows 10 et 11 x64, par BestGameClips_. Le dock
 
 ## Installation
 
-Télécharger la [dernière version](https://github.com/BestGameClips/Avenzia-GlassDock/releases/latest). Choisir Avenzia-GlassDock-Setup.exe pour installer dans son profil ou extraire Avenzia-Portable.zip pour essayer sans installation. La version portable enregistre aussi les réglages dans le profil. Ne lancer qu'une seule copie. Le démarrage automatique est optionnel dans l'installateur.
+Télécharger la [dernière version](https://github.com/BestGameClips/Avenzia-GlassDock/releases/latest). Choisir **Avenzia-GlassDock-Setup.exe** pour installer dans son profil, **Avenzia-GlassDock.msi** pour une installation Windows Installer, ou **Avenzia-Portable.zip** pour essayer sans installation. Les trois formats enregistrent les réglages dans le profil. Choisir un seul format d’installation. L’installateur EXE propose le démarrage automatique en option.
 
 Les exécutables ne sont pas signés. Vérifier la provenance et comparer le résultat de `Get-FileHash .\Avenzia-GlassDock-Setup.exe` à SHA256SUMS.txt. En cas d’alerte antivirus, arrêter l’installation et vérifier le fichier.
 
@@ -27,14 +27,14 @@ Les exécutables ne sont pas signés. Vérifier la provenance et comparer le ré
 | Centre de contrôle → Réglages | Acrylique ou fond opaque, thème clair, taille, animations, écran, haut ou bas, largeur, masquage, barre Windows |
 | Bord haut ou bas du dock masqué | Survoler la bande du dock pour le faire revenir |
 
-Le centre de contrôle ouvre les commandes de Windows pour le réseau, le Bluetooth, la sortie audio, la luminosité, le mode nuit et l’alimentation. Le mélangeur intégré ajuste jusqu’à cinq sessions de la sortie audio active. Son bouton **Windows** ouvre le mélangeur système complet. La capsule affiche les titres que les lecteurs compatibles publient dans la session multimédia de Windows.
+Le centre de contrôle ouvre les commandes de Windows pour le réseau, le Bluetooth, la sortie audio, la luminosité, le mode nuit et les réglages d’alimentation. Le panneau **Alimentation** permet de verrouiller la session et demande confirmation avant un arrêt ou un redémarrage. Le mélangeur intégré ajuste jusqu’à cinq sessions de la sortie audio active. Son bouton **Windows** ouvre le mélangeur système complet. La capsule affiche les titres que les lecteurs compatibles publient dans la session multimédia de Windows.
 
 Le regroupement fonctionne pour les fenêtres dont Avenzia peut identifier l’exécutable. Certains raccourcis, applications empaquetées et processus inaccessibles peuvent garder une icône distincte. Si une application manque, clic droit sur le dock → **Toutes les applications** ouvre la liste Windows. **Rechercher dans Windows** ouvre la recherche système, qui couvre aussi les fichiers.
 
 ## Dépannage
 
 1. **Barre absente** — appuyer sur Ctrl + Alt + T. Si le dock répond, choisir également Quitter et restaurer Windows dans son menu.
-2. **Dock bloqué** — ouvrir le Gestionnaire des tâches avec Ctrl + Maj + Échap. Dans Exécuter une nouvelle tâche, saisir la commande ci-dessous pour l’installation standard. Pour le ZIP, remplacer le chemin par celui du fichier extrait.
+2. **Dock bloqué** — ouvrir le Gestionnaire des tâches avec Ctrl + Maj + Échap. Dans Exécuter une nouvelle tâche, saisir la commande ci-dessous pour l’installation standard. Pour le MSI, utiliser le raccourci **Restaurer la barre Windows** du menu Démarrer ou remplacer `AvenziaGlassDock` par `AvenziaGlassDockMSI` dans le chemin. Pour le ZIP, utiliser le chemin du fichier extrait.
 
 ```text
 "%LOCALAPPDATA%\Programs\AvenziaGlassDock\Avenzia-GlassDock.exe" --restore
@@ -43,7 +43,7 @@ Le regroupement fonctionne pour les fenêtres dont Avenzia peut identifier l’e
 3. **Si cela ne suffit pas** — dans Détails, afficher la colonne Ligne de commande. Terminer uniquement le processus principal, sans argument --watch. Son surveillant attend sa fin pour réafficher la barre. Si les deux ont déjà été arrêtés, relancer la commande de restauration. En dernier recours, redémarrer Explorateur Windows dans le Gestionnaire des tâches, ou exécuter explorer.exe s’il est absent. Enregistrer son travail avant de fermer la session.
 4. **Démarrage en boucle** — désactiver Avenzia GlassDock dans les applications de démarrage. Fermer le dock et renommer le fichier %LOCALAPPDATA%\AvenziaGlassDock\settings.txt pour réinitialiser les paramètres. Pour un essai sans masquage, lancer avec --smoke.
 5. **Barre toujours visible** — un autre logiciel peut réserver le raccourci ou empêcher le démarrage du surveillant. Le dock privilégie la barre Windows dans ce cas. Le repositionnement d’Explorer peut conserver une zone réservée.
-6. **Désinstallation** — quitter le dock puis Paramètres Windows → Applications → Avenzia GlassDock → Désinstaller. En portable, supprimer le dossier extrait et, si souhaité, le fichier de réglages indiqué ci-dessus.
+6. **Désinstallation** — quitter le dock puis Paramètres Windows → Applications → Avenzia GlassDock → Désinstaller. Pour le MSI, sélectionner **Avenzia GlassDock (MSI)**. En portable, supprimer le dossier extrait. Le MSI et le ZIP conservent le dossier de réglages. Pour une suppression complète, retirer `%LOCALAPPDATA%\AvenziaGlassDock` après avoir fermé le dock et terminé la désinstallation.
 
 Le surveillant est une seconde instance du même exécutable. Il attend sur un handle Windows sans boucle active et demande la restauration si le processus principal se termine, y compris après un crash. Il ne détecte pas un simple gel. La restauration automatique dépend du surveillant et d’Explorer. Si tout l’arbre de processus est tué, utiliser le dépannage manuel.
 
@@ -53,7 +53,7 @@ Rendu Win32 avec double tampon GDI et fond acrylique DWM quand Windows le permet
 
 ## Compilation et mises à jour
 
-Sur Windows x64, installer Rust stable MSVC et les outils de compilation Visual Studio C++. Exécuter `cargo test --locked` puis `cargo build --release --locked`. Le binaire est dans target/release. Le workflow [Windows x64](https://github.com/BestGameClips/Avenzia-GlassDock/actions) vérifie l’ouverture du lanceur, du centre de contrôle et des réglages, simule un arrêt forcé avec une barre de test, mesure le processus principal pendant cinq secondes et produit un EXE, un ZIP et un installeur Inno Setup. Ce test ne mesure pas un vrai bureau utilisateur.
+Sur Windows x64, installer Rust stable MSVC et les outils de compilation Visual Studio C++. Exécuter `cargo test --locked` puis `cargo build --release --locked`. Le binaire est dans target/release. Le workflow [Windows x64](https://github.com/BestGameClips/Avenzia-GlassDock/actions) vérifie l’ouverture du lanceur, du centre de contrôle et des réglages, simule un arrêt forcé avec une barre de test, mesure le processus principal pendant cinq secondes et produit un EXE, un ZIP, un installeur Inno Setup et un MSI WiX. Ce test ne mesure pas un vrai bureau utilisateur.
 
 Pour une nouvelle release, augmenter la version numérique dans Cargo.toml, actualiser Cargo.lock avec cargo check, puis pousser sur main. Les versions existantes restent intactes. Vérifier les mises à jour compare le numéro installé au fichier version.txt de GitHub. Dans Paramètres, Vérifier GitHub au lancement active cette requête HTTPS optionnelle à chaque lancement. Par défaut elle est désactivée. GitHub reçoit alors l’adresse IP de connexion. Si une version plus récente existe, le dock propose d’ouvrir la release dans le navigateur. Quitter le dock puis installer la nouvelle version. Aucune mise à jour silencieuse.
 

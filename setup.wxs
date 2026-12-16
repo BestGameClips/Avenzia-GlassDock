@@ -1,0 +1,43 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Avenzia GlassDock (MSI)" Manufacturer="BestGameClips_" Version="$(Version)"
+           UpgradeCode="8BF06773-0C75-4AF4-B282-01FE887308A8" Scope="perUser"
+           InstallerVersion="500" Compressed="yes" Language="1036">
+    <SummaryInformation Description="Avenzia GlassDock pour Windows x64" />
+    <MajorUpgrade DowngradeErrorMessage="Une version plus récente d’Avenzia GlassDock est déjà installée."
+                  Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="AvenziaGlassDockMSI">
+          <Component Id="DockFiles" Guid="03D185B4-9E04-441C-9C38-33C3AFCCE35B">
+            <File Id="DockExecutable" Source="dist\Avenzia-GlassDock.exe" />
+            <File Id="DockReadme" Source="README.md" />
+            <RemoveFolder Id="RemoveFilesDirectory" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\Avenzia\GlassDockMSI" Name="Files"
+                           Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="DockShortcuts" Name="Avenzia GlassDock (MSI)">
+        <Component Id="MenuShortcuts" Guid="806910D4-2A23-4568-9D7E-AF749F4F5714">
+          <Shortcut Id="LaunchDock" Name="Avenzia GlassDock" Target="[#DockExecutable]"
+                    WorkingDirectory="INSTALLFOLDER" />
+          <Shortcut Id="RestoreTaskbar" Name="Restaurer la barre Windows" Target="[#DockExecutable]"
+                    Arguments="--restore" WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="RemoveMenu" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\Avenzia\GlassDockMSI" Name="Installed"
+                         Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="AvenziaDock" Title="Avenzia GlassDock" Level="1">
+      <ComponentRef Id="DockFiles" />
+      <ComponentRef Id="MenuShortcuts" />
+    </Feature>
+  </Package>
+</Wix>

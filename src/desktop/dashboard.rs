@@ -29,6 +29,9 @@ const LOCK: usize = 209;
 const NIGHT: usize = 210;
 const RELOAD_MIXER: usize = 211;
 const WINDOWS_MIXER: usize = 212;
+const SHUTDOWN: usize = 213;
+const RESTART: usize = 214;
+const POWER_SETTINGS: usize = 215;
 const FIRST_MIX_CHANNEL: usize = 300;
 const PANEL: &str = "AvenziaGlassPanel";
 
@@ -37,6 +40,7 @@ pub(super) enum Page {
     Control,
     Live,
     Mixer,
+    Power,
     Settings,
     Welcome,
 }
@@ -305,6 +309,7 @@ unsafe fn paint(h: HWND, v: &View) {
         Page::Control => "Centre de contrôle",
         Page::Live => "En direct",
         Page::Mixer => "Volume par application",
+        Page::Power => "Alimentation",
         Page::Settings => "Réglages du dock",
         Page::Welcome => "Bienvenue dans Avenzia",
     };
@@ -410,6 +415,7 @@ unsafe fn paint(h: HWND, v: &View) {
                 row,
             );
         }
+        Page::Power => {}
         Page::Welcome => {
             for (y, line) in [
                 (62, "Glissez une application sur le dock pour l’épingler."),
@@ -566,6 +572,7 @@ pub(super) unsafe fn show(d: &Dock, page: Page) {
         Page::Control => 326,
         Page::Live => 349,
         Page::Mixer => 361,
+        Page::Power => 181,
         Page::Settings => 345,
         Page::Welcome => 253,
     };
@@ -676,6 +683,13 @@ pub(super) unsafe fn show(d: &Dock, page: Page) {
             button(OPEN_CONTROL, "Retour", 17, 310, 81);
             button(RELOAD_MIXER, "Actualiser", 108, 310, 100);
             button(WINDOWS_MIXER, "Windows", 218, 310, 109);
+        }
+        Page::Power => {
+            button(LOCK, "Verrouiller", 17, 68, 96);
+            button(RESTART, "Redémarrer", 124, 68, 96);
+            button(SHUTDOWN, "Arrêter", 231, 68, 96);
+            button(OPEN_CONTROL, "Retour", 17, 119, 96);
+            button(POWER_SETTINGS, "Réglages d’alimentation", 124, 119, 203);
         }
         Page::Settings => {
             let mut options = String::new();
@@ -791,7 +805,43 @@ impl Dock {
                 hide();
                 open("ms-settings:apps-volume");
             }
-            13..=15 | 17..=18 | NIGHT | LOCK => {
+            18 => show(self, Page::Power),
+            SHUTDOWN | RESTART => {
+                let (argument, prompt) = if action == RESTART {
+                    ("/r", "Redémarrer ce PC maintenant ?")
+                } else {
+                    ("/s", "Arrêter ce PC maintenant ?")
+                };
+                if MessageBoxW(
+                    self.h,
+                    w(prompt).as_ptr(),
+                    w("Avenzia · Alimentation").as_ptr(),
+                    MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2,
+                ) == IDYES
+                {
+                    if let Some(windows) = env::var_os("WINDIR") {
+                        let exe = PathBuf::from(windows).join(r"System32\shutdown.exe");
+                        let mut command = Command::new(exe);
+                        use std::os::windows::process::CommandExt;
+                        command
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .args([argument, "/t", "0"]);
+                        if command.spawn().is_err() {
+                            MessageBoxW(
+                                self.h,
+                                w("Windows n’a pas pu lancer cette action.").as_ptr(),
+                                w("Avenzia · Alimentation").as_ptr(),
+                                MB_OK | MB_ICONERROR,
+                            );
+                        }
+                    }
+                }
+            }
+            POWER_SETTINGS => {
+                hide();
+                open("ms-settings:powersleep");
+            }
+            13..=15 | 17 | NIGHT | LOCK => {
                 hide();
                 match action {
                     LOCK => {

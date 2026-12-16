@@ -26,17 +26,20 @@ function Wait-Tray([bool]$visible) {
   }
   throw "Expected taskbar visibility $visible"
 }
-function Wait-Panel([string]$class, [int]$child) {
+function Wait-Panel([string]$class, [string]$caption, [int]$child) {
   for ($i=0; $i -lt 100; $i++) {
     [Windows.Forms.Application]::DoEvents()
-    $window=[TrayTest]::FindWindowW($class,$null)
+    $window=[TrayTest]::FindWindowW($class,$caption)
     if ($window -ne $zero -and [TrayTest]::IsWindowVisible($window) -and
         [TrayTest]::GetDlgItem($window,$child) -ne $zero) {
       return $window
     }
     Start-Sleep -Milliseconds 100
   }
-  throw "Missing or inactive panel: $class (control $child)"
+  $present = $window -ne $zero
+  $visible = $present -and [TrayTest]::IsWindowVisible($window)
+  $p.Refresh()
+  throw "Panel $class control $child missing (present: $present, visible: $visible, dock exited: $($p.HasExited))"
 }
 function Post-Dock([uint32]$message, [int]$parameter) {
   if (![TrayTest]::PostMessageW($dock,$message,[IntPtr]$parameter,$zero)) {
@@ -56,13 +59,13 @@ try {
   }
   'WM_HOTKEY toggle OK'
   Post-Dock 0x0312 2
-  $launcher=Wait-Panel 'AvenziaSearch' 1
+  $launcher=Wait-Panel 'AvenziaSearch' 'Avenzia GlassDock' 1
   [void][TrayTest]::PostMessageW($launcher,0x0010,$zero,$zero)
   Post-Dock 0x8014 202
-  $controls=Wait-Panel 'AvenziaGlassPanel' 207
+  $controls=Wait-Panel 'AvenziaGlassPanel' 'Avenzia · Panneau' 207
   [void][TrayTest]::PostMessageW($controls,0x0010,$zero,$zero)
   Post-Dock 0x8014 201
-  $settings=Wait-Panel 'AvenziaGlassPanel' 1
+  $settings=Wait-Panel 'AvenziaGlassPanel' 'Avenzia · Panneau' 1
   [void][TrayTest]::PostMessageW($settings,0x0010,$zero,$zero)
   'App launcher, Control Center and settings are shown'
   $start=$p.TotalProcessorTime
