@@ -75,8 +75,6 @@ pub(super) unsafe fn preview(d: &Dock) -> Option<Preview> {
 
 #[derive(Default)]
 struct Search {
-    input: HWND,
-    list: HWND,
     apps: Vec<(String, String)>,
     results: Vec<usize>,
     icons: std::collections::HashMap<usize, Icon>,
@@ -118,46 +116,58 @@ fn shortcuts(dir: PathBuf, depth: u8, out: &mut Vec<(String, String)>) {
         }
     }
 }
-unsafe fn refresh() {
-    SEARCH.with(|cell| {
-        let Ok(mut s) = cell.try_borrow_mut() else {
-            return;
-        };
-        if s.input.is_null() || s.list.is_null() {
-            return;
-        }
+unsafe fn refresh(h: HWND) {
+    let input = GetDlgItem(h, 1);
+    let list = GetDlgItem(h, 2);
+    if input.is_null() || list.is_null() {
+        return;
+    }
+    let mut buffer = [0; 200];
+    let length = GetWindowTextW(input, buffer.as_mut_ptr(), buffer.len() as i32);
+    let query = String::from_utf16_lossy(&buffer[..length as usize]).to_lowercase();
+    let labels = SEARCH.with(|cell| {
+        let mut s = cell.borrow_mut();
         if let Some(apps) = INDEX.lock().unwrap().take() {
             s.apps = apps;
             s.icons.clear();
         }
-        let mut b = [0; 200];
-        let n = GetWindowTextW(s.input, b.as_mut_ptr(), 200);
-        let q = String::from_utf16_lossy(&b[..n as usize]).to_lowercase();
         s.results = s
             .apps
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.0.to_lowercase().contains(&q))
+            .filter(|(_, app)| app.0.to_lowercase().contains(&query))
             .take(100)
-            .map(|(i, _)| i)
+            .map(|(index, _)| index)
             .collect();
-        SendMessageW(s.list, WM_SETREDRAW, 0, 0);
-        SendMessageW(s.list, LB_RESETCONTENT, 0, 0);
-        for &j in &s.results {
-            SendMessageW(s.list, LB_ADDSTRING, 0, w(&s.apps[j].0).as_ptr() as _);
-        }
-        SendMessageW(s.list, LB_SETCURSEL, 0, 0);
-        SendMessageW(s.list, WM_SETREDRAW, 1, 0);
-        InvalidateRect(s.list, null(), 1);
+        s.results
+            .iter()
+            .map(|&index| w(&s.apps[index].0))
+            .collect::<Vec<_>>()
     });
+    // Win32 sends paint and notification messages back to this window while updating the list.
+    SendMessageW(list, WM_SETREDRAW, 0, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for title in labels {
+        SendMessageW(list, LB_ADDSTRING, 0, title.as_ptr() as _);
+    }
+    SendMessageW(list, LB_SETCURSEL, 0, 0);
+    SendMessageW(list, WM_SETREDRAW, 1, 0);
+    InvalidateRect(list, null(), 1);
 }
-unsafe fn launch(h: HWND) {
-    let path = SEARCH.with(|cell| {
+
+unsafe fn selected_app(h: HWND) -> Option<String> {
+    let list = GetDlgItem(h, 2);
+    let selection = SendMessageW(list, LB_GETCURSEL, 0, 0) as usize;
+    SEARCH.with(|cell| {
         let s = cell.try_borrow().ok()?;
-        let i = SendMessageW(s.list, LB_GETCURSEL, 0, 0) as usize;
-        Some(s.apps[*s.results.get(i)?].1.clone())
-    });
-    if let Some(path) = path {
+        s.results
+            .get(selection)
+            .map(|&index| s.apps[index].1.clone())
+    })
+}
+
+unsafe fn launch(h: HWND) {
+    if let Some(path) = selected_app(h) {
         ShowWindow(h, SW_HIDE);
         open(&path);
     }
@@ -230,29 +240,25 @@ unsafe fn item(item: &DRAWITEMSTRUCT) {
 }
 
 unsafe fn app_menu(h: HWND, mut p: POINT) {
-    let path = SEARCH.with(|cell| {
-        let s = cell.borrow();
-        if p.x == -1 && p.y == -1 {
-            let mut r = zeroed();
-            GetWindowRect(s.list, &mut r);
-            p = POINT {
-                x: r.left + 20,
-                y: r.top + 20,
-            };
-        } else {
-            let mut local = p;
-            ScreenToClient(s.list, &mut local);
-            let xy = (local.x as u16 as usize) | ((local.y as u16 as usize) << 16);
-            let candidate = SendMessageW(s.list, LB_ITEMFROMPOINT, 0, xy as _);
-            if candidate >> 16 != 0 {
-                return None;
-            }
-            SendMessageW(s.list, LB_SETCURSEL, candidate as u16 as _, 0);
+    let list = GetDlgItem(h, 2);
+    if p.x == -1 && p.y == -1 {
+        let mut r = zeroed();
+        GetWindowRect(list, &mut r);
+        p = POINT {
+            x: r.left + 20,
+            y: r.top + 20,
+        };
+    } else {
+        let mut local = p;
+        ScreenToClient(list, &mut local);
+        let xy = (local.x as u16 as usize) | ((local.y as u16 as usize) << 16);
+        let candidate = SendMessageW(list, LB_ITEMFROMPOINT, 0, xy as _);
+        if candidate >> 16 != 0 {
+            return;
         }
-        let selection = SendMessageW(s.list, LB_GETCURSEL, 0, 0) as usize;
-        s.results.get(selection).map(|&i| s.apps[i].1.clone())
-    });
-    let Some(path) = path else {
+        SendMessageW(list, LB_SETCURSEL, candidate as u16 as _, 0);
+    }
+    let Some(path) = selected_app(h) else {
         return;
     };
     let m = CreatePopupMenu();
@@ -286,17 +292,20 @@ unsafe fn app_menu(h: HWND, mut p: POINT) {
 
 unsafe extern "system" fn panel_proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
     match msg {
-        WM_ERASEBKGND if h == GetParent(SEARCH.with(|s| s.borrow().input)) => 1,
-        WM_PAINT if h == GetParent(SEARCH.with(|s| s.borrow().input)) => {
-            SEARCH.with(|cell| {
-                let s = cell.borrow();
+        WM_ERASEBKGND if !GetDlgItem(h, 1).is_null() => 1,
+        WM_PAINT if !GetDlgItem(h, 1).is_null() => {
+            let appearance =
+                SEARCH.with(|cell| cell.try_borrow().ok().map(|s| (s.light, s.composed)));
+            if let Some((light, composed)) = appearance {
                 let mut ps = zeroed();
                 let dc = BeginPaint(h, &mut ps);
                 let mut r = zeroed();
                 GetClientRect(h, &mut r);
-                glass::surface(dc, r, (r.right / 18).clamp(16, 48), s.light, s.composed);
+                glass::surface(dc, r, (r.right / 18).clamp(16, 48), light, composed);
                 EndPaint(h, &ps);
-            });
+            } else {
+                return DefWindowProcW(h, msg, a, b);
+            }
             0
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => SEARCH.with(|cell| {
@@ -339,14 +348,14 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, a: usize, b: isize) -> i
         }
         WM_COMMAND => {
             match (a as u16, (a >> 16) as u32) {
-                (1, EN_CHANGE) => refresh(),
+                (1, EN_CHANGE) => refresh(h),
                 (2, LBN_DBLCLK) => launch(h),
                 _ => {}
             }
             0
         }
         WM_APP => {
-            refresh();
+            refresh(h);
             0
         }
         _ => DefWindowProcW(h, msg, a, b),
@@ -356,16 +365,15 @@ pub(super) unsafe fn key(m: &MSG) -> bool {
     if m.message != WM_KEYDOWN {
         return false;
     }
-    let Ok((input, list)) = SEARCH.try_with(|c| {
-        let s = c.borrow();
-        (s.input, s.list)
-    }) else {
+    let h = GetParent(m.hwnd);
+    let input = GetDlgItem(h, 1);
+    let list = GetDlgItem(h, 2);
+    if h != FindWindowW(w("AvenziaSearch").as_ptr(), null()) {
         return false;
-    };
+    }
     if input.is_null() || !(m.hwnd == input || m.hwnd == list) {
         return false;
     }
-    let h = GetParent(input);
     match m.wParam as u16 {
         VK_RETURN => launch(h),
         VK_ESCAPE => {
@@ -503,8 +511,6 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
             );
             SEARCH.with(|s| {
                 *s.borrow_mut() = Search {
-                    input,
-                    list,
                     light: d.s.light,
                     ..Default::default()
                 }
@@ -608,10 +614,10 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
             }
         }
     } else {
-        let input = SEARCH.with(|s| s.borrow().input);
+        let input = GetDlgItem(h, 1);
         SetWindowTextW(input, w("").as_ptr());
         SetFocus(input);
-        refresh();
+        refresh(h);
     }
 }
 static INDEX: std::sync::Mutex<Option<Vec<(String, String)>>> = std::sync::Mutex::new(None);

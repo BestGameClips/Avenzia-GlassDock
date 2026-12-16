@@ -453,12 +453,12 @@ unsafe extern "system" fn wnd_proc(h: HWND, msg: u32, a: usize, b: isize) -> isi
             }
             hide();
         }
-        WM_COMMAND if b != 0 => {
+        WM_COMMAND if b != 0 && (a >> 16) as u16 as u32 == BN_CLICKED => {
             if let Some(v) = view() {
                 PostMessageW(v.dock, ACTION, a as u16 as usize, 0);
             }
         }
-        WM_DRAWITEM => {
+        WM_DRAWITEM if b != 0 => {
             if let Some(v) = view() {
                 let item = &*(b as *const DRAWITEMSTRUCT);
                 let mut title = [0; 128];

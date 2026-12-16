@@ -11,6 +11,8 @@ public class TrayTest {
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
  [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr hwnd);
  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(
+   IntPtr hwnd,uint msg,IntPtr wp,string text,uint flags,uint timeout,out IntPtr result);
 }
 '@
 Add-Type -AssemblyName System.Windows.Forms
@@ -63,6 +65,13 @@ try {
   'WM_HOTKEY toggle OK'
   Post-Dock 0x0312 2
   $launcher=Wait-Panel 'AvenziaSearch' 'Avenzia GlassDock' 1
+  $searchInput=[TrayTest]::GetDlgItem($launcher,1)
+  foreach ($value in @('avenzia-ci-missing-app','')) {
+    $result=$zero
+    if ([TrayTest]::SendMessageTimeoutW($searchInput,0x000C,$zero,$value,2,3000,[ref]$result) -eq $zero) {
+      throw 'Launcher search did not respond'
+    }
+  }
   [void][TrayTest]::PostMessageW($launcher,0x0010,$zero,$zero)
   Post-Dock 0x8014 202
   $controls=Wait-Panel 'AvenziaGlassPanel' 'Avenzia · Panneau' 207
