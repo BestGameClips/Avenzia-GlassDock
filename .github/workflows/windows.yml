@@ -1,0 +1,69 @@
+name: Windows x64
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'Cargo.*', 'setup.iss', 'scripts/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Test du bureau et consommation
+        run: ./scripts/smoke.ps1
+      - name: Installer et archive portable
+        shell: pwsh
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          New-Item dist -ItemType Directory
+          Copy-Item target/release/avenzia-dock.exe dist/Avenzia-GlassDock.exe
+          Compress-Archive dist/Avenzia-GlassDock.exe, README.md dist/Avenzia-Portable.zip
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersion=$v" setup.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup' }
+          Set-Content dist/version.txt $v -Encoding ascii
+          Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
+          } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/
+          if-no-files-found: error
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          tag="v$(tr -d '\r\n' < dist/version.txt)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Version déjà publiée. Les nouveaux binaires restent dans Actions."
+            exit 0
+          fi
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Avenzia GlassDock $tag" --generate-notes --notes "Version expérimentale Windows x64. Exécutables non signés. Voir le README pour les limites."
