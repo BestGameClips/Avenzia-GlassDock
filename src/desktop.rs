@@ -1,3 +1,5 @@
+mod panels;
+mod update;
 use super::*;
 use std::{
     cell::RefCell,
@@ -195,6 +197,7 @@ unsafe fn task_icon(h: HWND) -> Icon {
 }
 thread_local! {static DOCK:RefCell<Option<Dock>>=const{RefCell::new(None)};}
 struct Dock {
+    preview: Option<panels::Preview>,
     h: HWND,
     s: Settings,
     helper: Option<Child>,
@@ -309,6 +312,7 @@ impl Dock {
         }
         let game = fullscreen() && !self.menu;
         if self.game != game {
+            self.preview = None;
             self.game = game;
             ShowWindow(self.h, if game { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
@@ -347,6 +351,7 @@ impl Dock {
                     }
                 })
                 .collect();
+            self.preview = None;
             self.tasks = list;
             self.redraw();
         }
@@ -524,9 +529,11 @@ impl Dock {
             return;
         }
         if i == 0 {
-            open("shell:AppsFolder")
+            panels::panel(self, false)
         } else if i == self.count() - 3 {
             self.media(14)
+        } else if i == self.count() - 1 {
+            panels::panel(self, true)
         } else if i >= self.count() - 2 {
             self.popup(i)
         } else if self.pin(i) {
@@ -536,6 +543,7 @@ impl Dock {
         }
     }
     unsafe fn popup(&mut self, i: i32) {
+        self.preview = None;
         self.menu = true;
         let m = CreatePopupMenu();
         let add = |id: usize, label: &str, flag: bool| {
@@ -659,8 +667,14 @@ impl Dock {
                 (7, "Pleine largeur", self.s.wide),
                 (8, "Réduire les animations", self.s.still),
                 (9, "Démarrage Windows", false),
+                (
+                    45,
+                    "Vérifier GitHub au lancement",
+                    config().with_extension("updates").exists(),
+                ),
             ],
         );
+        add(46, "Vérifier les mises à jour", false);
         add(26, "Mises à jour sur GitHub", false);
         add(27, "Aide et dépannage", false);
         add(28, "Quitter et restaurer Windows", false);
@@ -678,10 +692,21 @@ impl Dock {
         ) as usize;
         DestroyMenu(m);
         self.menu = false;
+        self.preview = None;
         self.hover = -1;
         self.redraw();
         match id {
             1..=8 => self.setting(id),
+            45 => {
+                let path = config().with_extension("updates");
+                if path.exists() {
+                    let _ = fs::remove_file(path);
+                } else {
+                    self.save();
+                    let _ = fs::write(path, "on");
+                }
+            }
+            46 => update::check(false),
             9..=19 => open(
                 [
                     "ms-settings:startupapps",
@@ -761,6 +786,12 @@ impl Dock {
         match msg {
             WM_PAINT => self.paint(),
             WM_ERASEBKGND => return Some(1),
+            WM_TIMER if a == 3 => {
+                KillTimer(h, 3);
+                if !self.game && self.drag < 0 {
+                    self.preview = panels::preview(self);
+                }
+            }
             WM_TIMER if a == 2 => {
                 self.zoom = (self.zoom + 1).min(8);
                 self.redraw();
@@ -782,6 +813,11 @@ impl Dock {
                 }
                 let i = self.hit(b);
                 if self.hover != i {
+                    self.preview = None;
+                    KillTimer(h, 3);
+                    if self.task(i).is_some() {
+                        SetTimer(h, 3, 420, None);
+                    }
                     self.hover = i;
                     self.zoom = 0;
                     if !self.s.still {
@@ -798,6 +834,7 @@ impl Dock {
                 }
             }
             0x02a3 => {
+                self.preview = None;
                 self.hover = -1;
                 self.redraw();
             }
@@ -930,8 +967,15 @@ pub unsafe fn run() {
     if !hot || smoke {
         s.native = true;
     }
+    if !smoke
+        && env::var_os("AVENZIA_MOCK_SHELL").is_none()
+        && config().with_extension("updates").exists()
+    {
+        update::check(true);
+    }
     let helper = if smoke { None } else { guard() };
     let mut dock = Dock {
+        preview: None,
         h,
         s,
         helper,
@@ -963,6 +1007,9 @@ pub unsafe fn run() {
     PostMessageW(h, WM_TIMER, 1, 0);
     let mut m = zeroed();
     while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        if panels::key(&m) {
+            continue;
+        }
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }

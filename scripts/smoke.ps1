@@ -4,6 +4,8 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public class TrayTest {
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls,string caption);
+ [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)]
  public static extern IntPtr CreateWindowExW(uint ex,string cls,string name,uint style,int x,int y,int w,int h,IntPtr parent,IntPtr menu,IntPtr module,IntPtr data);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
@@ -28,6 +30,13 @@ try {
   $p=Start-Process ./target/release/avenzia-dock.exe -PassThru
   Wait-Tray $false
   $p.Refresh()
+  $dock=[TrayTest]::FindWindowW('AvenziaGlassDockWindow','Avenzia GlassDock')
+  if ($dock -eq $zero) { throw 'Dock window missing' }
+  foreach ($value in @($true,$false)) {
+    if (![TrayTest]::PostMessageW($dock,0x0312,[IntPtr]1,$zero)) { throw 'Hotkey dispatch failed' }
+    Wait-Tray $value
+  }
+  'WM_HOTKEY toggle OK'
   $start=$p.TotalProcessorTime
   Start-Sleep -Seconds 5
   $p.Refresh()

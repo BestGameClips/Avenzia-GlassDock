@@ -39,6 +39,15 @@ jobs:
           Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
           } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - name: Installation et désinstallation dans un profil de test
+        shell: pwsh
+        run: |
+          $env:AVENZIA_MOCK_SHELL='1'
+          $dir = Join-Path $env:RUNNER_TEMP 'ADTest'
+          $setup = Start-Process ./dist/Avenzia-GlassDock-Setup.exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$dir") -PassThru -Wait
+          if ($setup.ExitCode -ne 0 -or !(Test-Path "$dir/Avenzia-GlassDock.exe")) { throw 'Installation' }
+          $remove = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+          if ($remove.ExitCode -ne 0 -or (Test-Path "$dir/Avenzia-GlassDock.exe")) { throw 'Désinstallation' }
       - uses: actions/upload-artifact@v4
         with:
           name: windows

@@ -130,3 +130,32 @@ mod tests {
         }
     }
 }
+fn version(text: &str) -> Option<[u32; 3]> {
+    let mut parts = text.trim().split('.');
+    let mut v = [0; 3];
+    for item in &mut v {
+        let part = parts.next()?;
+        if !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        *item = part.parse().ok()?;
+    }
+    if parts.next().is_some() {
+        None
+    } else {
+        Some(v)
+    }
+}
+#[test]
+fn check_updates() {
+    assert!(version("0.10.0\r\n") > version("0.2.0"));
+    for bad in [
+        "1.0",
+        "1.2.3.4",
+        "0.1.1.exe",
+        "https://example.org",
+        "1.2.-1",
+    ] {
+        assert_eq!(version(bad), None);
+    }
+}

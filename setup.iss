@@ -32,4 +32,5 @@ Filename: "{app}\Avenzia-GlassDock.exe"; Parameters: "--restore"; Flags: waitunt
 [UninstallDelete]
 Type: files; Name: "{localappdata}\AvenziaGlassDock\settings.txt"
 Type: files; Name: "{localappdata}\AvenziaGlassDock\settings.tmp"
+Type: files; Name: "{localappdata}\AvenziaGlassDock\settings.updates"
 Type: dirifempty; Name: "{localappdata}\AvenziaGlassDock"
