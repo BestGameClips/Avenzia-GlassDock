@@ -10,6 +10,7 @@ public class TrayTest {
  public static extern IntPtr CreateWindowExW(uint ex,string cls,string name,uint style,int x,int y,int w,int h,IntPtr parent,IntPtr menu,IntPtr module,IntPtr data);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
  [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr hwnd);
+ [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
 }
 '@
 Add-Type -AssemblyName System.Windows.Forms
@@ -25,6 +26,23 @@ function Wait-Tray([bool]$visible) {
   }
   throw "Expected taskbar visibility $visible"
 }
+function Wait-Panel([string]$class, [int]$child) {
+  for ($i=0; $i -lt 100; $i++) {
+    [Windows.Forms.Application]::DoEvents()
+    $window=[TrayTest]::FindWindowW($class,$null)
+    if ($window -ne $zero -and [TrayTest]::IsWindowVisible($window) -and
+        [TrayTest]::GetDlgItem($window,$child) -ne $zero) {
+      return $window
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  throw "Missing or inactive panel: $class (control $child)"
+}
+function Post-Dock([uint32]$message, [int]$parameter) {
+  if (![TrayTest]::PostMessageW($dock,$message,[IntPtr]$parameter,$zero)) {
+    throw "Posting to the dock failed: $message/$parameter"
+  }
+}
 try {
   Wait-Tray $true
   $p=Start-Process ./target/release/avenzia-dock.exe -PassThru
@@ -37,6 +55,16 @@ try {
     Wait-Tray $value
   }
   'WM_HOTKEY toggle OK'
+  Post-Dock 0x0312 2
+  $launcher=Wait-Panel 'AvenziaSearch' 1
+  [void][TrayTest]::PostMessageW($launcher,0x0010,$zero,$zero)
+  Post-Dock 0x8014 202
+  $controls=Wait-Panel 'AvenziaGlassPanel' 207
+  [void][TrayTest]::PostMessageW($controls,0x0010,$zero,$zero)
+  Post-Dock 0x8014 201
+  $settings=Wait-Panel 'AvenziaGlassPanel' 1
+  [void][TrayTest]::PostMessageW($settings,0x0010,$zero,$zero)
+  'App launcher, Control Center and settings are shown'
   $start=$p.TotalProcessorTime
   Start-Sleep -Seconds 5
   $p.Refresh()

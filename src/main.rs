@@ -21,10 +21,12 @@ struct Settings {
     wide: bool,
     still: bool,
     pins: Vec<String>,
+    display: u8,
+    welcomed: bool,
 }
 impl Settings {
     fn encode(&self) -> String {
-        let mut s = String::from("AD1 ");
+        let mut s = String::from("AD2 ");
         for flag in [
             self.native,
             self.light,
@@ -37,6 +39,7 @@ impl Settings {
         ] {
             s.push(if flag { '1' } else { '0' })
         }
+        s.push_str(&format!(" {} {}", self.display, u8::from(self.welcomed)));
         for pin in &self.pins {
             s.push('\n');
             s.push_str(pin)
@@ -45,7 +48,24 @@ impl Settings {
     }
     fn parse(s: &str) -> Option<Self> {
         let mut lines = s.lines();
-        let flags = lines.next()?.strip_prefix("AD1 ")?.as_bytes();
+        let mut header = lines.next()?.split_ascii_whitespace();
+        let kind = header.next()?;
+        let flags = header.next()?.as_bytes();
+        let (display, welcomed) = match kind {
+            "AD1" => (0, true),
+            "AD2" => (
+                header.next()?.parse().ok()?,
+                match header.next()? {
+                    "0" => false,
+                    "1" => true,
+                    _ => return None,
+                },
+            ),
+            _ => return None,
+        };
+        if header.next().is_some() {
+            return None;
+        }
         if flags.len() != 8 || flags.iter().any(|b| !matches!(b, b'0' | b'1')) {
             return None;
         }
@@ -59,6 +79,8 @@ impl Settings {
             top: f(5),
             wide: f(6),
             still: f(7),
+            display,
+            welcomed,
             pins: lines
                 .filter(|s| valid_pin(s))
                 .take(24)
@@ -86,7 +108,7 @@ fn can_hide(native: bool, guard: bool, hotkey: bool, smoke: bool) -> bool {
     !native && guard && hotkey && !smoke
 }
 fn capacity(width: i32, cell: i32) -> usize {
-    ((width - 20) / cell - 4).clamp(0, 40) as usize
+    ((width - 20) / cell - 5).clamp(0, 40) as usize
 }
 #[cfg(test)]
 mod tests {
@@ -105,11 +127,20 @@ mod tests {
         let a = Settings {
             native: true,
             top: true,
+            display: 2,
+            welcomed: true,
             auto: true,
             pins: vec![r"C:\École\Test.LNK".into()],
             ..Default::default()
         };
         assert_eq!(Settings::parse(&a.encode()), Some(a))
+    }
+    #[test]
+    fn migrates_existing_configuration() {
+        let s = Settings::parse("AD1 10000000\nC:\\Test.exe").unwrap();
+        assert!(s.native && s.welcomed);
+        assert_eq!(s.display, 0);
+        assert_eq!(s.pins, [r"C:\Test.exe"]);
     }
     #[test]
     fn corrupted() {

@@ -1,8 +1,8 @@
 # Avenzia GlassDock
 
-Dock expérimental en Rust pour Windows 10 et 11 x64, par BestGameClips_. Développement indépendant. La version 0.2 est une première implémentation et la parité avec Glass Dock reste partielle.
+Dock indépendant en Rust pour Windows 10 et 11 x64, par BestGameClips_. Le dock flottant, les reflets sur les bords, l’effet loupe et la capsule d’activité s’inspirent du style Liquid Glass. Sur les versions de Windows 11 compatibles, Avenzia utilise le fond acrylique du compositeur Windows. Si le système refuse cet effet, le dock utilise un dégradé opaque.
 
-**Ctrl + Alt + T** bascule la barre Windows. **Ctrl + Alt + D** ouvre le menu. Le dock masque les barres des tâches sur tous les écrans par défaut et apparaît sur l’écran principal. Explorer continue de fonctionner. Pour garder la barre, clic droit → Paramètres → Afficher la barre Windows. Ce choix est mémorisé.
+**Ctrl + Alt + T** bascule la barre Windows. **Ctrl + Alt + D** ouvre les applications. Le dock masque les barres des tâches d’Explorer par défaut, après confirmation du raccourci et du processus de secours. Pour les garder visibles, ouvrir le centre de contrôle → **Réglages** → **Barre Windows**. Les réglages permettent de déplacer le dock sur un autre écran.
 
 ## Installation
 
@@ -16,18 +16,20 @@ Les exécutables ne sont pas signés. Vérifier la provenance et comparer le ré
 | --- | --- |
 | Glisser un .exe ou .lnk local depuis l’Explorateur | Épingler, jusqu’à 24 éléments |
 | Glisser une épingle sur une autre | Échanger les positions |
-| Clic droit sur une épingle | Désépingler |
-| Carrés bleus | Recherche dans les raccourcis du menu Démarrer. Flèches, Entrée ou double-clic, Échap pour fermer |
-| Icône soulignée | Activer, restaurer ou réduire la fenêtre |
-| Clic droit sur une fenêtre | Accéder au titre ou demander la fermeture |
-| Bouton lecture ou molette | Lecture/pause ou volume selon le lecteur |
-| Survol d’une fenêtre | Aperçu DWM après 420 ms si disponible |
-| Horloge | Calendrier mensuel |
-| Menu ou clic droit | Fenêtres, batterie, date, minuteur et commandes |
-| Paramètres | Thème, opacité, taille, animations, haut/bas, largeur, masquage |
-| Bord haut ou bas du dock masqué | Survoler la petite bande centrale pour le faire revenir |
+| Clic droit sur une épingle | Désépingler ou lancer une nouvelle instance |
+| Bouton en grille ou Ctrl + Alt + D | Rechercher parmi les raccourcis du menu Démarrer. Flèches, Entrée ou double-clic pour ouvrir, Échap pour fermer |
+| Clic droit sur une application dans la grille | Épingler au dock ou ouvrir le dossier du raccourci |
+| Cliquer sur l’icône d’une application ouverte | Activer ou réduire la fenêtre. Si plusieurs fenêtres appartiennent au même programme, choisir la fenêtre à afficher ou à fermer |
+| Survol d’une application ouverte | Aperçu DWM après 420 ms si la fenêtre prend en charge les miniatures |
+| Capsule à gauche | Titre de la session multimédia Windows, commandes de lecture, minuteurs et chronomètre |
+| Horloge à droite | Calendrier mensuel |
+| Bouton à deux curseurs | Centre de contrôle, avec volume principal, muet, volume par session, CPU, RAM et batterie |
+| Centre de contrôle → Réglages | Acrylique ou fond opaque, thème clair, taille, animations, écran, haut ou bas, largeur, masquage, barre Windows |
+| Bord haut ou bas du dock masqué | Survoler la bande du dock pour le faire revenir |
 
-Le centre de contrôle ouvre les pages Windows pour le réseau, le Bluetooth, le son, le mélangeur, la luminosité et les notifications. Si un raccourci est absent, choisir Toutes les applications. Le menu Fenêtres inclut les fenêtres qui dépassent la largeur disponible. Les applications en plein écran peuvent masquer le dock.
+Le centre de contrôle ouvre les commandes de Windows pour le réseau, le Bluetooth, la sortie audio, la luminosité, le mode nuit et l’alimentation. Le mélangeur intégré ajuste jusqu’à cinq sessions de la sortie audio active. Son bouton **Windows** ouvre le mélangeur système complet. La capsule affiche les titres que les lecteurs compatibles publient dans la session multimédia de Windows.
+
+Le regroupement fonctionne pour les fenêtres dont Avenzia peut identifier l’exécutable. Certains raccourcis, applications empaquetées et processus inaccessibles peuvent garder une icône distincte. Si une application manque, clic droit sur le dock → **Toutes les applications** ouvre la liste Windows. **Rechercher dans Windows** ouvre la recherche système, qui couvre aussi les fichiers.
 
 ## Dépannage
 
@@ -47,14 +49,16 @@ Le surveillant est une seconde instance du même exécutable. Il attend sur un h
 
 ## Performances et confidentialité
 
-Fenêtre Win32 dessinée en GDI, double tampon, icônes conservées en mémoire, vérification à 1 Hz et animation limitée au survol. Aucun compte, télémétrie, capture d’écran ou lecture du presse-papiers. Les fenêtres sont énumérées localement. Les liens d’aide et de mise à jour ouvrent GitHub dans le navigateur à la demande. N’épingler que des raccourcis de confiance.
+Rendu Win32 avec double tampon GDI et fond acrylique DWM quand Windows le permet. Les icônes sont conservées en mémoire. Le dock surveille les fenêtres environ une fois par seconde et suspend les mises à jour des icônes lorsqu’une application est en plein écran sur son écran. Aucun compte, télémétrie, capture d’écran ou lecture du presse-papiers. Les fenêtres sont énumérées localement. Les liens d’aide et de mise à jour ouvrent GitHub dans le navigateur à la demande. N’épingler que des raccourcis de confiance.
 
 ## Compilation et mises à jour
 
-Sur Windows x64, installer Rust stable MSVC et les outils de compilation Visual Studio C++. Exécuter `cargo test --locked` puis `cargo build --release --locked`. Le binaire est dans target/release. Le workflow [Windows x64](https://github.com/BestGameClips/Avenzia-GlassDock/actions) teste une fausse barre avec arrêt forcé du dock, mesure le processus principal pendant cinq secondes et produit un EXE, un ZIP et un installeur Inno Setup. Ce test ne mesure pas un vrai bureau utilisateur.
+Sur Windows x64, installer Rust stable MSVC et les outils de compilation Visual Studio C++. Exécuter `cargo test --locked` puis `cargo build --release --locked`. Le binaire est dans target/release. Le workflow [Windows x64](https://github.com/BestGameClips/Avenzia-GlassDock/actions) vérifie l’ouverture du lanceur, du centre de contrôle et des réglages, simule un arrêt forcé avec une barre de test, mesure le processus principal pendant cinq secondes et produit un EXE, un ZIP et un installeur Inno Setup. Ce test ne mesure pas un vrai bureau utilisateur.
 
 Pour une nouvelle release, augmenter la version numérique dans Cargo.toml, actualiser Cargo.lock avec cargo check, puis pousser sur main. Les versions existantes restent intactes. Vérifier les mises à jour compare le numéro installé au fichier version.txt de GitHub. Dans Paramètres, Vérifier GitHub au lancement active cette requête HTTPS optionnelle à chaque lancement. Par défaut elle est désactivée. GitHub reçoit alors l’adresse IP de connexion. Si une version plus récente existe, le dock propose d’ouvrir la release dans le navigateur. Quitter le dock puis installer la nouvelle version. Aucune mise à jour silencieuse.
 
 ## Limites de cette version
 
-Pas de réfraction Liquid Glass, de dock indépendant par écran, de galerie de widgets, de panneau Discord, de paroles ou vidéos, d’assistant de première configuration ou d’installation automatique des mises à jour. L’effet est une transparence uniforme. Les raccourcis évitent d’intercepter la touche Windows. Les performances et la récupération après crash restent à confirmer sur Windows 10 et 11 avec Explorer réel, notamment après veille, débranchement d’un écran et changement d’échelle.
+Le matériau acrylique vient de Windows. La réfraction optique de Liquid Glass sous macOS, une instance du dock par écran, les widgets Discord et écouteurs, les pochettes animées, la recherche de fichiers intégrée et les mises à jour en arrière-plan restent à implémenter. Un dock peut être placé sur l’écran choisi. Le raccourci Ctrl + Alt + D permet d’ouvrir le lanceur sans intercepter la touche Windows.
+
+Les tests Actions utilisent un bureau de test et une barre factice. La composition visuelle, le plein écran, la récupération d’Explorer et les changements d’écran ou de DPI restent à vérifier sur des PC Windows 10 et 11.

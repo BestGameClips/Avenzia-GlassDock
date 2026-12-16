@@ -44,8 +44,10 @@ pub(super) unsafe fn preview(d: &Dock) -> Option<Preview> {
         .min(1.0);
     let width = (scale * s.cx as f64) as i32;
     let height = (scale * s.cy as f64) as i32;
-    let x = (d.rect[0] + d.left() + d.hover * d.cell + d.cell / 2 - width / 2)
-        .clamp(0, (d.rect_width() - width).max(0));
+    let x = (d.rect[0] + d.left() + d.hover * d.cell + d.cell / 2 - width / 2).clamp(
+        d.screen.bounds.left,
+        (d.screen.bounds.right - width).max(d.screen.bounds.left),
+    );
     let y = if d.s.top {
         d.rect[1] + d.rect[3] + 8
     } else {
@@ -77,6 +79,10 @@ struct Search {
     list: HWND,
     apps: Vec<(String, String)>,
     results: Vec<usize>,
+    icons: std::collections::HashMap<usize, Icon>,
+    light: bool,
+    brush: HBRUSH,
+    composed: bool,
 }
 thread_local! { static SEARCH:RefCell<Search>=RefCell::new(Search::default()); }
 fn shortcuts(dir: PathBuf, depth: u8, out: &mut Vec<(String, String)>) {
@@ -122,6 +128,7 @@ unsafe fn refresh() {
         }
         if let Some(apps) = INDEX.lock().unwrap().take() {
             s.apps = apps;
+            s.icons.clear();
         }
         let mut b = [0; 200];
         let n = GetWindowTextW(s.input, b.as_mut_ptr(), 200);
@@ -155,8 +162,155 @@ unsafe fn launch(h: HWND) {
         open(&path);
     }
 }
+unsafe fn item(item: &DRAWITEMSTRUCT) {
+    if item.CtlID != 2 {
+        return;
+    }
+    SEARCH.with(|cell| {
+        let Ok(mut s) = cell.try_borrow_mut() else {
+            return;
+        };
+        let p = glass::Palette::new(s.light);
+        let rc = item.rcItem;
+        glass::fill(item.hDC, rc, p.base);
+        let Some(&app) = s.results.get(item.itemID as usize) else {
+            return;
+        };
+        let focused = item.itemState & ODS_SELECTED as u32 != 0;
+        let width = rc.right - rc.left;
+        let height = rc.bottom - rc.top;
+        let size = height * 45 / 100;
+        let center = rc.left + width / 2;
+        let font = glass::font(height / 6, 500, "Segoe UI");
+        if focused {
+            glass::rounded(
+                item.hDC,
+                glass::area(rc.left + 3, rc.top + 2, width - 6, height - 4),
+                height / 3,
+                p.selected,
+                Some(p.accent),
+            );
+        }
+        if !s.icons.contains_key(&app) {
+            if s.icons.len() >= 120 {
+                s.icons.clear();
+            }
+            let image = icon(&s.apps[app].1);
+            s.icons.insert(app, image);
+        }
+        let image = s.icons[&app].0;
+        if !image.is_null() {
+            DrawIconEx(
+                item.hDC,
+                center - size / 2,
+                rc.top + height / 9,
+                image,
+                size,
+                size,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+        }
+        glass::label(
+            item.hDC,
+            glass::area(
+                rc.left + 5,
+                rc.top + height * 62 / 100,
+                width - 10,
+                height / 3,
+            ),
+            &s.apps[app].0,
+            font,
+            p.text,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        DeleteObject(font);
+    });
+}
+
+unsafe fn app_menu(h: HWND, mut p: POINT) {
+    let path = SEARCH.with(|cell| {
+        let s = cell.borrow();
+        if p.x == -1 && p.y == -1 {
+            let mut r = zeroed();
+            GetWindowRect(s.list, &mut r);
+            p = POINT {
+                x: r.left + 20,
+                y: r.top + 20,
+            };
+        } else {
+            let mut local = p;
+            ScreenToClient(s.list, &mut local);
+            let xy = (local.x as u16 as usize) | ((local.y as u16 as usize) << 16);
+            let candidate = SendMessageW(s.list, LB_ITEMFROMPOINT, 0, xy as _);
+            if candidate >> 16 != 0 {
+                return None;
+            }
+            SendMessageW(s.list, LB_SETCURSEL, candidate as u16 as _, 0);
+        }
+        let selection = SendMessageW(s.list, LB_GETCURSEL, 0, 0) as usize;
+        s.results.get(selection).map(|&i| s.apps[i].1.clone())
+    });
+    let Some(path) = path else {
+        return;
+    };
+    let m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, w("Épingler au dock").as_ptr());
+    AppendMenuW(
+        m,
+        MF_STRING,
+        2,
+        w("Ouvrir l’emplacement du raccourci").as_ptr(),
+    );
+    let action = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null());
+    DestroyMenu(m);
+    match action {
+        1 => {
+            DOCK.with(|slot| {
+                if let Ok(mut d) = slot.try_borrow_mut() {
+                    if let Some(d) = d.as_mut() {
+                        d.add_pin(path);
+                    }
+                }
+            });
+        }
+        2 => {
+            if let Some(parent) = PathBuf::from(path).parent() {
+                open(&parent.to_string_lossy());
+            }
+        }
+        _ => {}
+    }
+}
+
 unsafe extern "system" fn panel_proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
     match msg {
+        WM_ERASEBKGND if h == GetParent(SEARCH.with(|s| s.borrow().input)) => 1,
+        WM_PAINT if h == GetParent(SEARCH.with(|s| s.borrow().input)) => {
+            SEARCH.with(|cell| {
+                let s = cell.borrow();
+                let mut ps = zeroed();
+                let dc = BeginPaint(h, &mut ps);
+                let mut r = zeroed();
+                GetClientRect(h, &mut r);
+                glass::surface(dc, r, (r.right / 18).clamp(16, 48), s.light, s.composed);
+                EndPaint(h, &ps);
+            });
+            0
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => SEARCH.with(|cell| {
+            let Ok(s) = cell.try_borrow() else {
+                return DefWindowProcW(h, msg, a, b);
+            };
+            if s.brush.is_null() {
+                return DefWindowProcW(h, msg, a, b);
+            }
+            let p = glass::Palette::new(s.light);
+            SetTextColor(a as HDC, p.text);
+            SetBkColor(a as HDC, p.tile);
+            s.brush as isize
+        }),
         WM_CLOSE => {
             ShowWindow(h, SW_HIDE);
             0
@@ -164,6 +318,24 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, a: usize, b: isize) -> i
         WM_ACTIVATE if a as u16 == 0 => {
             ShowWindow(h, SW_HIDE);
             0
+        }
+        WM_CONTEXTMENU if a as HWND == GetDlgItem(h, 2) => {
+            app_menu(
+                h,
+                POINT {
+                    x: b as i16 as i32,
+                    y: (b >> 16) as i16 as i32,
+                },
+            );
+            0
+        }
+        WM_MEASUREITEM if a == 2 => {
+            (*(b as *mut MEASUREITEMSTRUCT)).itemHeight = 71;
+            1
+        }
+        WM_DRAWITEM if a == 2 => {
+            item(&*(b as *const DRAWITEMSTRUCT));
+            1
         }
         WM_COMMAND => {
             match (a as u16, (a >> 16) as u32) {
@@ -200,6 +372,7 @@ pub(super) unsafe fn key(m: &MSG) -> bool {
             ShowWindow(h, SW_HIDE);
         }
         VK_DOWN | VK_UP if m.hwnd == input => {
+            SetFocus(list);
             SendMessageW(list, WM_KEYDOWN, m.wParam, m.lParam);
         }
         _ => return false,
@@ -214,8 +387,12 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
         "AvenziaSearch"
     });
     let mut h = FindWindowW(name.as_ptr(), null());
-    let scale = d.cell.max(58);
-    let mut width = scale * 7;
+    let bounds = d.screen.bounds;
+    let scale = (d.screen.dpi as i32 * 60 / 96)
+        .min((bounds.right - bounds.left) / 8)
+        .min((bounds.bottom - bounds.top) / 8)
+        .max(26);
+    let mut width = scale * 8;
     let mut height = scale * 6;
     if h.is_null() {
         let wc = WNDCLASSW {
@@ -231,7 +408,7 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             name.as_ptr(),
             w("Avenzia GlassDock").as_ptr(),
-            WS_POPUP | WS_BORDER,
+            WS_POPUP,
             0,
             0,
             width,
@@ -276,7 +453,7 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
             }
         } else {
             let input = CreateWindowExW(
-                WS_EX_CLIENTEDGE,
+                0,
                 w("Edit").as_ptr(),
                 null(),
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
@@ -295,7 +472,10 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
                 null(),
                 WS_CHILD
                     | WS_VISIBLE
-                    | WS_VSCROLL
+                    | WS_HSCROLL
+                    | LBS_MULTICOLUMN as u32
+                    | LBS_OWNERDRAWFIXED as u32
+                    | LBS_HASSTRINGS as u32
                     | LBS_NOTIFY as u32
                     | LBS_NOINTEGRALHEIGHT as u32,
                 10,
@@ -325,6 +505,7 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
                 *s.borrow_mut() = Search {
                     input,
                     list,
+                    light: d.s.light,
                     ..Default::default()
                 }
             });
@@ -345,11 +526,43 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
                 PostMessageW(handle as HWND, WM_APP, 0, 0);
             });
         }
-    } else {
+    } else if calendar {
         let mut r = zeroed();
         GetWindowRect(h, &mut r);
         width = r.right - r.left;
         height = r.bottom - r.top;
+    }
+    let r = CreateRoundRectRgn(0, 0, width + 1, height + 1, scale / 2, scale / 2);
+    if SetWindowRgn(h, r, 1) == 0 {
+        DeleteObject(r);
+    }
+    if !calendar {
+        let composed = glass::backdrop(h, !d.s.opaque, d.s.light);
+        SEARCH.with(|cell| {
+            let mut s = cell.borrow_mut();
+            if s.brush.is_null() || s.light != d.s.light {
+                if !s.brush.is_null() {
+                    DeleteObject(s.brush);
+                }
+                s.brush = CreateSolidBrush(glass::Palette::new(d.s.light).tile);
+            }
+            s.light = d.s.light;
+            s.composed = composed;
+        });
+        InvalidateRect(h, null(), 0);
+        let input = GetDlgItem(h, 1);
+        let list = GetDlgItem(h, 2);
+        MoveWindow(input, 10, 10, width - 20, scale / 2, 1);
+        MoveWindow(
+            list,
+            10,
+            19 + scale / 2,
+            width - 20,
+            height - 32 - scale / 2,
+            1,
+        );
+        SendMessageW(list, LB_SETCOLUMNWIDTH, ((width - 22) / 5).max(28) as _, 0);
+        SendMessageW(list, LB_SETITEMHEIGHT, 0, (scale * 6 / 5) as _);
     }
     let y = if d.s.top {
         d.rect[1] + d.rect[3] + 6
@@ -364,14 +577,37 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
     SetWindowPos(
         h,
         HWND_TOPMOST,
-        x.clamp(0, (d.rect_width() - width).max(0)),
-        y.max(0),
+        x.clamp(
+            d.screen.bounds.left,
+            (d.screen.bounds.right - width).max(d.screen.bounds.left),
+        ),
+        y.clamp(
+            d.screen.bounds.top,
+            (d.screen.bounds.bottom - height).max(d.screen.bounds.top),
+        ),
         width,
         height,
         SWP_SHOWWINDOW,
     );
     SetForegroundWindow(h);
-    if !calendar {
+    if calendar {
+        let child = GetWindow(h, GW_CHILD);
+        if !child.is_null() {
+            let p = glass::Palette::new(d.s.light);
+            let blank = w("");
+            SetWindowTheme(child, blank.as_ptr(), blank.as_ptr());
+            for (slot, color) in [
+                (MCSC_BACKGROUND, p.base),
+                (MCSC_MONTHBK, p.base),
+                (MCSC_TEXT, p.text),
+                (MCSC_TITLEBK, p.tile),
+                (MCSC_TITLETEXT, p.text),
+                (MCSC_TRAILINGTEXT, p.muted),
+            ] {
+                SendMessageW(child, MCM_SETCOLOR, slot as _, color as _);
+            }
+        }
+    } else {
         let input = SEARCH.with(|s| s.borrow().input);
         SetWindowTextW(input, w("").as_ptr());
         SetFocus(input);
@@ -379,3 +615,19 @@ pub(super) unsafe fn panel(d: &Dock, calendar: bool) {
     }
 }
 static INDEX: std::sync::Mutex<Option<Vec<(String, String)>>> = std::sync::Mutex::new(None);
+
+pub(super) unsafe fn hide() {
+    for name in ["AvenziaDate", "AvenziaSearch"] {
+        let h = FindWindowW(w(name).as_ptr(), null());
+        if !h.is_null() {
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+pub(super) unsafe fn visible() -> bool {
+    ["AvenziaDate", "AvenziaSearch"].iter().any(|name| {
+        let h = FindWindowW(w(name).as_ptr(), null());
+        !h.is_null() && IsWindowVisible(h) != 0
+    })
+}

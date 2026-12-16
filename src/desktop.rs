@@ -1,5 +1,11 @@
+mod apps;
+mod dashboard;
+mod display;
+mod glass;
 mod panels;
 mod update;
+
+const RESTORE_TASKBAR: u32 = WM_APP + 21;
 use super::*;
 use std::{
     cell::RefCell,
@@ -105,6 +111,7 @@ unsafe fn guard() -> Option<Child> {
 #[derive(Clone, PartialEq)]
 struct Task {
     h: HWND,
+    pid: u32,
     title: String,
 }
 unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> BOOL {
@@ -124,33 +131,15 @@ unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> BOOL {
     let n = GetWindowTextW(h, buf.as_mut_ptr(), 256);
     if n > 0 {
         let tasks = &mut *(data as *mut Vec<Task>);
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
         tasks.push(Task {
             h,
+            pid,
             title: String::from_utf16_lossy(&buf[..n as usize]),
         });
     }
     1
-}
-unsafe fn fullscreen() -> bool {
-    let h = GetForegroundWindow();
-    if h.is_null() || h == GetShellWindow() || h == GetDesktopWindow() {
-        return false;
-    }
-    let mut r = zeroed();
-    let mut c = [0; 64];
-    let n = GetClassNameW(h, c.as_mut_ptr(), 64);
-    if matches!(
-        String::from_utf16_lossy(&c[..n as usize]).as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd"
-    ) {
-        return false;
-    }
-    GetWindowRect(h, &mut r) != 0
-        && r.left <= 0
-        && r.top <= 0
-        && r.right >= GetSystemMetrics(SM_CXSCREEN)
-        && r.bottom >= GetSystemMetrics(SM_CYSCREEN)
-        && IsZoomed(h) == 0
 }
 struct Icon(HICON);
 impl Drop for Icon {
@@ -206,10 +195,20 @@ struct Dock {
     tasks: Vec<Task>,
     icons: Vec<Icon>,
     pins: Vec<Icon>,
+    pin_keys: Vec<Option<String>>,
+    process_keys: std::collections::HashMap<u32, Option<String>>,
+    groups: apps::Grouping,
     hover: i32,
     zoom: i32,
     clock: String,
+    date: String,
+    live: String,
+    next_media: Instant,
+    composed: bool,
+    screen: display::Screen,
+    display_count: usize,
     deadline: Option<Instant>,
+    stopwatch: Option<Instant>,
     hidden: bool,
     game: bool,
     cell: i32,
@@ -243,45 +242,95 @@ impl Dock {
             bars(!can_hide(self.s.native, alive, self.hot, false));
         }
     }
+    unsafe fn add_pin(&mut self, path: String) {
+        if self.s.pins.len() < 24
+            && valid_pin(&path)
+            && !self
+                .s
+                .pins
+                .iter()
+                .any(|pin| pin.eq_ignore_ascii_case(&path))
+        {
+            self.pins.push(icon(&path));
+            self.pin_keys.push(apps::pin_key(&path));
+            self.s.pins.push(path);
+            self.group();
+            self.save();
+            self.layout();
+            self.redraw();
+        }
+    }
     unsafe fn load_icons(&mut self) {
         self.pins = self.s.pins.iter().map(|p| icon(p)).collect();
+        self.pin_keys = self.s.pins.iter().map(|p| apps::pin_key(p)).collect();
+        self.group();
+    }
+    fn group(&mut self) {
+        let keys: Vec<_> = self
+            .tasks
+            .iter()
+            .map(|task| self.process_keys.get(&task.pid).cloned().flatten())
+            .collect();
+        self.groups = apps::group(&self.pin_keys, &keys);
     }
     fn count(&self) -> i32 {
-        4 + ((self.tasks.len() + self.pins.len()).min(capacity(self.rect_width(), self.cell)))
-            as i32
+        4 + (self.groups.running.len() + self.pins.len())
+            .min(capacity(self.rect_width(), self.cell)) as i32
     }
     fn rect_width(&self) -> i32 {
-        unsafe { GetSystemMetrics(SM_CXSCREEN) }
+        self.screen.bounds.right - self.screen.bounds.left
+    }
+    fn live_width(&self) -> i32 {
+        self.cell * 3 / 2
+    }
+    fn gap(&self) -> i32 {
+        (self.cell / 7).max(4)
+    }
+    fn content_width(&self) -> i32 {
+        (self.count() - 1) * self.cell + self.live_width() + self.gap()
+    }
+    fn live_left(&self) -> i32 {
+        (self.rect[2] - self.content_width()) / 2
     }
     fn left(&self) -> i32 {
-        (self.rect[2] - self.count() * self.cell) / 2
+        self.live_left() + self.live_width() + self.gap()
+    }
+    fn cell_x(&self, i: i32) -> i32 {
+        self.left() + (if i >= self.count() - 2 { i - 1 } else { i }) * self.cell
+    }
+    unsafe fn refresh_screens(&mut self, next: bool) {
+        let mut screens = display::screens();
+        self.display_count = screens.len();
+        if next {
+            self.s.display = ((usize::from(self.s.display) + 1) % screens.len()).min(255) as u8;
+        }
+        let index = usize::from(self.s.display);
+        self.screen = screens.swap_remove(if index < screens.len() { index } else { 0 });
     }
     unsafe fn layout(&mut self) {
-        let scale = GetDpiForWindow(self.h).clamp(96, 288) as i32;
+        let scale = self.screen.dpi.clamp(96, 288) as i32;
         let sw = self.rect_width();
-        let sh = GetSystemMetrics(SM_CYSCREEN);
-        self.cell = ((if self.s.small { 46 } else { 60 }) * scale / 96).min((sw / 5).max(24));
+        let bounds = if self.s.native {
+            self.screen.work
+        } else {
+            self.screen.bounds
+        };
+        self.cell = ((if self.s.small { 44 } else { 55 }) * scale / 96).min((sw / 6).max(1));
         let width = if self.s.wide {
             sw
         } else {
-            (self.count() * self.cell + 16).min(sw)
+            (self.content_width() + 14).min(sw)
         };
-        let height = self.cell + 12;
-        let mut work: RECT = zeroed();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as _, 0);
-        let (top, bottom) = if self.s.native && work.bottom > 0 {
-            (work.top, work.bottom)
-        } else {
-            (0, sh)
-        };
+        let height = self.cell + (self.cell / 3).max(8);
         let y = match (self.s.top, self.hidden) {
-            (true, true) => top - height + 3,
-            (true, false) => top + 7,
-            (false, true) => bottom - 3,
-            _ => bottom - height - 7,
+            (true, true) => bounds.top - height + 3,
+            (true, false) => bounds.top + 8,
+            (false, true) => bounds.bottom - 3,
+            _ => bounds.bottom - height - 8,
         };
-        let rect = [(sw - width) / 2, y, width, height];
+        let rect = [self.screen.bounds.left + (sw - width) / 2, y, width, height];
         if self.rect != rect {
+            let resized = self.rect[2..] != rect[2..];
             self.rect = rect;
             SetWindowPos(
                 self.h,
@@ -292,11 +341,30 @@ impl Dock {
                 height,
                 SWP_NOACTIVATE,
             );
-            let r = CreateRoundRectRgn(0, 0, width + 1, height + 1, height / 2, height / 2);
-            if SetWindowRgn(self.h, r, 1) == 0 {
-                DeleteObject(r);
+            if resized {
+                let r = if self.s.wide {
+                    CreateRoundRectRgn(0, 0, width + 1, height + 1, height * 2 / 3, height * 2 / 3)
+                } else {
+                    let x = self.live_left() + self.live_width();
+                    let main = self.left() - self.gap() / 4;
+                    let capsule =
+                        CreateRoundRectRgn(0, 0, x + 1, height + 1, height * 2 / 3, height * 2 / 3);
+                    let strip = CreateRoundRectRgn(
+                        main,
+                        0,
+                        width + 1,
+                        height + 1,
+                        height * 2 / 3,
+                        height * 2 / 3,
+                    );
+                    CombineRgn(capsule, capsule, strip, RGN_OR);
+                    DeleteObject(strip);
+                    capsule
+                };
+                if SetWindowRgn(self.h, r, 1) == 0 {
+                    DeleteObject(r);
+                }
             }
-            SetLayeredWindowAttributes(self.h, 0, if self.s.opaque { 255 } else { 229 }, LWA_ALPHA);
             self.redraw();
         }
     }
@@ -310,27 +378,42 @@ impl Dock {
             self.redraw();
             self.last = fg
         }
-        let game = fullscreen() && !self.menu;
+        let game = display::fullscreen(self.screen.handle) && !self.menu;
         if self.game != game {
             self.preview = None;
             self.game = game;
+            if game {
+                dashboard::hide();
+                panels::hide();
+            }
             ShowWindow(self.h, if game { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
         let mut now = zeroed();
         GetLocalTime(&mut now);
-        let mut label = format!("{:02}:{:02}", now.wHour, now.wMinute);
+        let label = format!("{:02}:{:02}", now.wHour, now.wMinute);
+        let date = format!("{:02}/{:02}", now.wDay, now.wMonth);
+        let now_instant = Instant::now();
+        if !self.smoke && !self.hidden && !game && now_instant >= self.next_media {
+            if env::var_os("AVENZIA_MOCK_SHELL").is_none() {
+                dashboard::request_media();
+            }
+            self.next_media = now_instant + Duration::from_secs(8);
+        }
+        let mut live = dashboard::media_title().unwrap_or_else(|| "Musique".into());
         if let Some(t) = self.deadline {
-            let sec = t.saturating_duration_since(Instant::now()).as_secs();
-            if Instant::now() >= t {
+            let remaining = t.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 self.deadline = None;
                 MessageBeep(0x40);
-                label = "Fini !".into()
             } else {
-                label = format!("{:02}:{:02}", sec / 60, sec % 60);
+                let sec = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+                live = format!("{:02}:{:02}", sec / 60, sec % 60);
             }
         }
-        if self.clock != label {
+        if self.clock != label || self.date != date || self.live != live {
             self.clock = label;
+            self.date = date;
+            self.live = live;
             self.redraw();
         }
         if game || self.menu || self.drag >= 0 {
@@ -344,7 +427,7 @@ impl Dock {
             self.icons = list
                 .iter()
                 .map(|t| {
-                    if let Some(i) = self.tasks.iter().position(|o| o.h == t.h) {
+                    if let Some(i) = self.tasks.iter().position(|o| o.h == t.h && o.pid == t.pid) {
                         std::mem::replace(&mut old[i], Icon(null_mut()))
                     } else {
                         task_icon(t.h)
@@ -352,107 +435,213 @@ impl Dock {
                 })
                 .collect();
             self.preview = None;
+            self.process_keys
+                .retain(|pid, _| list.iter().any(|t| t.pid == *pid));
+            for t in &list {
+                self.process_keys
+                    .entry(t.pid)
+                    .or_insert_with(|| apps::process_path(t.pid).map(|p| p.to_lowercase()));
+            }
             self.tasks = list;
+            self.group();
             self.redraw();
         }
-        self.hidden = self.s.auto && self.hover < 0;
+        self.hidden = self.s.auto && self.hover < 0 && !dashboard::visible() && !panels::visible();
         self.layout();
     }
     unsafe fn paint(&self) {
+        use glass::{area, fill, font, label, rounded, surface, Palette};
         let mut ps = zeroed();
         let dc = BeginPaint(self.h, &mut ps);
         let [_, _, width, height] = self.rect;
-        let d = CreateCompatibleDC(dc);
-        let bmp = CreateCompatibleBitmap(dc, width, height);
-        let prev = SelectObject(d, bmp);
-        let bg = if self.s.light { 0xf8f2ed } else { 0x261d17 };
-        let fg = if self.s.light { 0x322319 } else { 0xfffaf7 };
-        let highlight = if self.s.light { 0xffddbe } else { 0x564135 };
-        let accent = if self.s.light { 0xd16019 } else { 0xffce73 };
-        let fill = |x, y, a, b, color| {
-            let brush = CreateSolidBrush(color);
-            FillRect(
-                d,
-                &RECT {
-                    left: x,
-                    top: y,
-                    right: a,
-                    bottom: b,
-                },
-                brush,
-            );
-            DeleteObject(brush);
-        };
-        fill(0, 0, width, height, bg);
-        fill(0, 0, width, 2, highlight);
-        SetBkMode(d, TRANSPARENT as _);
-        SetTextColor(d, fg);
-        let c = self.cell;
-        let font = CreateFontW(
-            -c / 4,
-            0,
-            0,
-            0,
-            600,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            w("Segoe UI").as_ptr(),
-        );
-        let original = SelectObject(d, font);
-        for i in 0..self.count() {
-            let x = self.left() + i * c;
-            let over = i == self.hover;
-            let cy = height / 2;
-            if over {
-                let brush = CreateSolidBrush(highlight);
-                let old = SelectObject(d, brush);
-                let pen = SelectObject(d, GetStockObject(NULL_PEN));
-                RoundRect(d, x + 2, 6, x + c - 2, height - 6, 20, 20);
-                SelectObject(d, old);
-                SelectObject(d, pen);
-                DeleteObject(brush);
+        let buffer = CreateCompatibleDC(dc);
+        let bitmap = CreateCompatibleBitmap(dc, width, height);
+        if buffer.is_null() || bitmap.is_null() {
+            if !buffer.is_null() {
+                DeleteDC(buffer);
             }
-            let size = c * 58 / 100 + if over { self.zoom * c / 50 } else { 0 };
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            EndPaint(self.h, &ps);
+            return;
+        }
+        let previous = SelectObject(buffer, bitmap);
+        let p = Palette::new(self.s.light);
+        let c = self.cell;
+        let middle = height / 2;
+        let radius = height * 2 / 3;
+        let live = self.count() - 3;
+        let lx = self.live_left();
+        let main = self.left() - self.gap() / 4;
+        let text = font(c * 24 / 100, 600, "Segoe UI");
+        let small = font(c / 5, 400, "Segoe UI");
+        let symbol = font(c * 34 / 100, 600, "Segoe UI Symbol");
+        let centered = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+        fill(
+            buffer,
+            area(0, 0, width, height),
+            if self.composed { 0 } else { p.base },
+        );
+        if self.s.wide {
+            surface(
+                buffer,
+                area(0, 0, width, height),
+                radius,
+                self.s.light,
+                self.composed,
+            );
+            rounded(
+                buffer,
+                area(lx, c / 6, self.live_width(), height - c / 3),
+                radius,
+                p.tile,
+                None,
+            );
+        } else {
+            surface(
+                buffer,
+                area(0, 0, lx + self.live_width(), height),
+                radius,
+                self.s.light,
+                self.composed,
+            );
+            surface(
+                buffer,
+                area(main, 0, width - main, height),
+                radius,
+                self.s.light,
+                self.composed,
+            );
+        }
+        let dial = c * 42 / 100;
+        rounded(
+            buffer,
+            area(lx + c / 7, middle - dial / 2, dial, dial),
+            dial / 2,
+            if self.hover == live {
+                p.selected
+            } else {
+                p.tile
+            },
+            None,
+        );
+        label(
+            buffer,
+            area(lx + c / 7, middle - dial / 2, dial, dial),
+            if self.deadline.is_some() {
+                "◷"
+            } else {
+                "♫"
+            },
+            symbol,
+            p.accent,
+            centered,
+        );
+        label(
+            buffer,
+            area(lx + c * 63 / 100, 0, c * 82 / 100, height),
+            &self.live,
+            small,
+            p.text,
+            DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        for i in (0..self.count()).filter(|&i| i != live) {
+            let x = self.cell_x(i);
             let cx = x + c / 2;
-            let mut text = String::new();
+            let over = i == self.hover;
+            if over {
+                rounded(
+                    buffer,
+                    area(x + c / 11, c / 7, c * 9 / 11, height - c * 2 / 7),
+                    c / 3,
+                    p.selected,
+                    None,
+                );
+            }
             if i == 0 {
-                let a = c / 6;
-                for dx in [-a - 2, 2] {
-                    for dy in [-a - 2, 2] {
-                        fill(cx + dx, cy + dy, cx + dx + a, cy + dy + a, accent);
+                let step = (c / 8).max(2);
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        fill(
+                            buffer,
+                            area(
+                                cx + dx * step - 1,
+                                middle + dy * step - 1,
+                                (step - 2).max(2),
+                                (step - 2).max(2),
+                            ),
+                            p.accent,
+                        );
                     }
                 }
-            } else if i == self.count() - 3 {
-                text = "▶ Ⅱ".into()
             } else if i == self.count() - 2 {
-                text = "☰".into()
+                for (offset, knob) in [(-c / 9, -c / 9), (c / 9, c / 10)] {
+                    fill(
+                        buffer,
+                        area(cx - c / 5, middle + offset, c * 2 / 5, 2),
+                        p.muted,
+                    );
+                    rounded(
+                        buffer,
+                        area(cx + knob - 3, middle + offset - 3, 7, 7),
+                        7,
+                        p.accent,
+                        None,
+                    );
+                }
             } else if i == self.count() - 1 {
-                text = self.clock.clone()
+                label(
+                    buffer,
+                    area(x, middle - c / 3, c, c / 3),
+                    &self.clock,
+                    text,
+                    p.text,
+                    centered,
+                );
+                label(
+                    buffer,
+                    area(x, middle, c, c / 3),
+                    &self.date,
+                    small,
+                    p.muted,
+                    centered,
+                );
             } else {
+                let distance = if self.hover > 0 && self.hover < live {
+                    (self.hover - i).abs()
+                } else {
+                    3
+                };
+                let growth = c * self.zoom * (3 - distance).max(0) / 100;
+                let size = c * 62 / 100 + growth;
                 let j = (i - 1) as usize;
+                let members = self.members(i);
                 let img = if j < self.pins.len() {
                     self.pins[j].0
                 } else {
-                    let k = j - self.pins.len();
-                    let len = if self.tasks[k].h == self.last {
-                        c / 3
-                    } else {
-                        6
-                    };
-                    fill(cx - len / 2, height - 8, cx + len / 2, height - 5, accent);
-                    self.icons[k].0
+                    self.icons[members[0]].0
                 };
-                if !img.is_null() {
+                let active = (!members.is_empty())
+                    .then(|| members.iter().any(|&k| self.tasks[k].h == self.last));
+                if let Some(active) = active {
+                    let dot = if active { c / 5 } else { (c / 13).max(3) };
+                    rounded(
+                        buffer,
+                        area(cx - dot / 2, height - c / 7, dot, (c / 18).max(3)),
+                        5,
+                        if active { p.accent } else { p.muted },
+                        None,
+                    );
+                }
+                if img.is_null() {
+                    label(buffer, area(x, 0, c, height), "◇", symbol, p.text, centered);
+                } else {
                     DrawIconEx(
-                        d,
+                        buffer,
                         cx - size / 2,
-                        cy - size / 2,
+                        middle - size / 2 - growth / 3,
                         img,
                         size,
                         size,
@@ -460,53 +649,57 @@ impl Dock {
                         null_mut(),
                         DI_NORMAL,
                     );
-                } else {
-                    text = "◇".into()
                 }
             }
-            if !text.is_empty() {
-                let mut r = RECT {
-                    left: x,
-                    top: 0,
-                    right: x + c,
-                    bottom: height,
-                };
-                DrawTextW(
-                    d,
-                    w(&text).as_ptr(),
-                    -1,
-                    &mut r,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-            }
         }
-        SelectObject(d, original);
-        DeleteObject(font);
-        BitBlt(dc, 0, 0, width, height, d, 0, 0, SRCCOPY);
-        SelectObject(d, prev);
-        DeleteObject(bmp);
-        DeleteDC(d);
+        for f in [text, small, symbol] {
+            DeleteObject(f);
+        }
+        BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, previous);
+        DeleteObject(bitmap);
+        DeleteDC(buffer);
         EndPaint(self.h, &ps);
     }
     fn hit(&self, l: LPARAM) -> i32 {
-        let x = l as i16 as i32 - self.left();
+        let x = l as i16 as i32;
         let y = (l >> 16) as i16 as i32;
-        if x < 0 || x >= self.count() * self.cell || y < 0 || y >= self.rect[3] {
+        if y < 0 || y >= self.rect[3] {
+            return -1;
+        }
+        if x >= 0 && x < self.live_left() + self.live_width() {
+            return self.count() - 3;
+        }
+        let slot = (x - self.left()).max(0) / self.cell;
+        if x < self.left() || slot >= self.count() - 1 {
             -1
+        } else if slot >= self.count() - 3 {
+            slot + 1
         } else {
-            x / self.cell
+            slot
         }
     }
     fn pin(&self, i: i32) -> bool {
         i > 0 && i < self.count() - 3 && i as usize <= self.pins.len()
     }
-    fn task(&self, i: i32) -> Option<HWND> {
-        if i <= self.pins.len() as i32 || i >= self.count() - 3 {
-            return None;
+    fn members(&self, i: i32) -> &[usize] {
+        if i <= 0 || i >= self.count() - 3 {
+            return &[];
         }
-        self.tasks
-            .get(i as usize - 1 - self.pins.len())
-            .map(|t| t.h)
+        let j = i as usize - 1;
+        if j < self.pins.len() {
+            &self.groups.pins[j]
+        } else {
+            &self.groups.running[j - self.pins.len()]
+        }
+    }
+    fn task(&self, i: i32) -> Option<HWND> {
+        let members = self.members(i);
+        members
+            .iter()
+            .find(|&&j| self.tasks[j].h == self.last)
+            .or_else(|| members.first())
+            .map(|&j| self.tasks[j].h)
     }
     unsafe fn activate(&self, h: HWND) {
         if IsWindow(h) == 0 {
@@ -531,15 +724,58 @@ impl Dock {
         if i == 0 {
             panels::panel(self, false)
         } else if i == self.count() - 3 {
-            self.media(14)
+            dashboard::show(self, dashboard::Page::Live)
         } else if i == self.count() - 1 {
             panels::panel(self, true)
         } else if i >= self.count() - 2 {
-            self.popup(i)
-        } else if self.pin(i) {
-            open(&self.s.pins[i as usize - 1])
+            dashboard::show(self, dashboard::Page::Control)
+        } else if self.members(i).len() > 1 {
+            self.window_menu(i);
         } else if let Some(h) = self.task(i) {
-            self.activate(h)
+            self.activate(h);
+        } else if self.pin(i) {
+            open(&self.s.pins[i as usize - 1]);
+        }
+    }
+    unsafe fn window_menu(&mut self, i: i32) {
+        let members = self.members(i);
+        let menu = CreatePopupMenu();
+        for (index, &j) in members.iter().enumerate() {
+            let item = CreatePopupMenu();
+            AppendMenuW(item, MF_STRING, index * 2 + 1, w("Afficher").as_ptr());
+            AppendMenuW(item, MF_STRING, index * 2 + 2, w("Fermer").as_ptr());
+            AppendMenuW(
+                menu,
+                MF_POPUP,
+                item as _,
+                w(&self.tasks[j].title.replace('&', "&&")).as_ptr(),
+            );
+        }
+        self.menu = true;
+        self.preview = None;
+        SetForegroundWindow(self.h);
+        let mut point = zeroed();
+        GetCursorPos(&mut point);
+        let choice = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            self.h,
+            null(),
+        );
+        DestroyMenu(menu);
+        self.menu = false;
+        self.hover = -1;
+        self.redraw();
+        if choice > 0 {
+            let h = self.tasks[self.members(i)[(choice as usize - 1) / 2]].h;
+            if choice % 2 == 1 {
+                self.activate(h);
+            } else {
+                PostMessageW(h, WM_CLOSE, 0, 0);
+            }
         }
     }
     unsafe fn popup(&mut self, i: i32) {
@@ -559,6 +795,7 @@ impl Dock {
         };
         if self.pin(i) {
             add(30, "Désépingler", false);
+            add(48, "Lancer une nouvelle instance", false);
             sep();
         }
         if let Some(h) = self.task(i) {
@@ -666,6 +903,7 @@ impl Dock {
                 (6, "En haut", self.s.top),
                 (7, "Pleine largeur", self.s.wide),
                 (8, "Réduire les animations", self.s.still),
+                (47, "Ouvrir les réglages", false),
                 (9, "Démarrage Windows", false),
                 (
                     45,
@@ -707,6 +945,8 @@ impl Dock {
                 }
             }
             46 => update::check(false),
+            47 => dashboard::show(self, dashboard::Page::Settings),
+            48 if self.pin(i) => open(&self.s.pins[i as usize - 1]),
             9..=19 => open(
                 [
                     "ms-settings:startupapps",
@@ -776,6 +1016,7 @@ impl Dock {
         }
         self.hidden = false;
         self.sync();
+        self.composed = glass::backdrop(self.h, !self.s.opaque, self.s.light);
         self.rect = [0; 4];
         self.layout();
         self.save();
@@ -801,8 +1042,25 @@ impl Dock {
             }
             WM_TIMER => self.tick(),
             WM_HOTKEY if a == 1 => self.setting(1),
-            WM_HOTKEY if a == 2 => self.popup(-1),
+            RESTORE_TASKBAR if !self.s.native => self.setting(1),
+            RESTORE_TASKBAR => {}
+            WM_HOTKEY if a == 2 => {
+                self.hidden = false;
+                if self.game {
+                    self.game = false;
+                    ShowWindow(h, SW_SHOWNOACTIVATE);
+                }
+                self.layout();
+                panels::panel(self, false);
+            }
+            dashboard::ACTION => self.dashboard_action(a),
+            WM_DWMCOMPOSITIONCHANGED => {
+                self.composed = glass::backdrop(h, !self.s.opaque, self.s.light);
+                self.redraw();
+            }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+                self.refresh_screens(false);
+                self.composed = glass::backdrop(h, !self.s.opaque, self.s.light);
                 self.rect = [0; 4];
                 self.layout();
             }
@@ -836,6 +1094,8 @@ impl Dock {
             0x02a3 => {
                 self.preview = None;
                 self.hover = -1;
+                self.zoom = 0;
+                KillTimer(h, 2);
                 self.redraw();
             }
             WM_LBUTTONDOWN => {
@@ -843,15 +1103,17 @@ impl Dock {
                 SetCapture(h);
             }
             WM_LBUTTONUP => {
-                ReleaseCapture();
                 let i = self.hit(b);
                 let j = self.drag;
+                ReleaseCapture();
                 self.drag = -1;
                 if i == j {
                     self.click(i)
                 } else if self.pin(i) && self.pin(j) {
                     self.s.pins.swap(i as usize - 1, j as usize - 1);
                     self.pins.swap(i as usize - 1, j as usize - 1);
+                    self.pin_keys.swap(i as usize - 1, j as usize - 1);
+                    self.group();
                     self.save();
                     self.redraw();
                 }
@@ -864,17 +1126,14 @@ impl Dock {
                 let n = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
                 for j in 0..n.min(24) {
                     let mut buf = [0; 4096];
-                    let len = DragQueryFileW(drop, j, buf.as_mut_ptr(), 4096);
-                    let path = String::from_utf16_lossy(&buf[..len as usize]);
-                    if valid_pin(&path) && self.s.pins.len() < 24 && !self.s.pins.contains(&path) {
-                        self.s.pins.push(path);
+                    if DragQueryFileW(drop, j, null_mut(), 0) >= buf.len() as u32 {
+                        continue;
                     }
+                    let len = DragQueryFileW(drop, j, buf.as_mut_ptr(), buf.len() as u32);
+                    let path = String::from_utf16_lossy(&buf[..len as usize]);
+                    self.add_pin(path);
                 }
                 DragFinish(drop);
-                self.load_icons();
-                self.save();
-                self.layout();
-                self.redraw();
             }
             WM_CLOSE => {
                 PostQuitMessage(0);
@@ -885,11 +1144,14 @@ impl Dock {
     }
 }
 unsafe extern "system" fn proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
-    if msg == WM_HOTKEY && a == 1 {
+    let result = DOCK.with(|slot| slot.try_borrow_mut().ok()?.as_mut()?.message(msg, a, b));
+    if msg == WM_HOTKEY && a == 1 && result.is_none() {
         bars(true);
+        EndMenu();
+        PostMessageW(h, RESTORE_TASKBAR, 0, 0);
+        return 0;
     }
-    DOCK.with(|slot| slot.try_borrow_mut().ok()?.as_mut()?.message(msg, a, b))
-        .unwrap_or_else(|| DefWindowProcW(h, msg, a, b))
+    result.unwrap_or_else(|| DefWindowProcW(h, msg, a, b))
 }
 pub unsafe fn run() {
     let args: Vec<_> = env::args().collect();
@@ -929,7 +1191,7 @@ pub unsafe fn run() {
         return;
     }
     let h = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         class.as_ptr(),
         w("Avenzia GlassDock").as_ptr(),
         WS_POPUP,
@@ -950,6 +1212,7 @@ pub unsafe fn run() {
     let mut s = match fs::read_to_string(config()) {
         Ok(v) => Settings::parse(&v).unwrap_or(Settings {
             native: true,
+            welcomed: true,
             ..Default::default()
         }),
         Err(_) => Settings {
@@ -961,7 +1224,8 @@ pub unsafe fn run() {
             ..Default::default()
         },
     };
-    if env::var_os("AVENZIA_MOCK_SHELL").is_some() {
+    let mock = env::var_os("AVENZIA_MOCK_SHELL").is_some();
+    if mock {
         s.native = false;
     }
     if !hot || smoke {
@@ -974,6 +1238,8 @@ pub unsafe fn run() {
         update::check(true);
     }
     let helper = if smoke { None } else { guard() };
+    let onboarding = !s.welcomed && !smoke && !mock;
+    let composed = glass::backdrop(h, !s.opaque, s.light);
     let mut dock = Dock {
         preview: None,
         h,
@@ -984,10 +1250,20 @@ pub unsafe fn run() {
         tasks: vec![],
         icons: vec![],
         pins: vec![],
+        pin_keys: vec![],
+        process_keys: Default::default(),
+        groups: apps::Grouping::default(),
         hover: -1,
         zoom: 0,
         clock: String::new(),
+        date: String::new(),
+        live: "Musique".into(),
+        next_media: Instant::now(),
+        composed,
+        screen: display::screens().remove(0),
+        display_count: 1,
         deadline: None,
+        stopwatch: None,
         hidden: false,
         game: false,
         cell: 60,
@@ -996,6 +1272,7 @@ pub unsafe fn run() {
         drag: -1,
         last: null_mut(),
     };
+    dock.refresh_screens(false);
     dock.load_icons();
     dock.layout();
     DOCK.with(|s| *s.borrow_mut() = Some(dock));
@@ -1005,9 +1282,12 @@ pub unsafe fn run() {
         return;
     }
     PostMessageW(h, WM_TIMER, 1, 0);
+    if onboarding {
+        PostMessageW(h, dashboard::ACTION, dashboard::OPEN_WELCOME, 0);
+    }
     let mut m = zeroed();
     while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-        if panels::key(&m) {
+        if dashboard::key(&m) || panels::key(&m) {
             continue;
         }
         TranslateMessage(&m);
