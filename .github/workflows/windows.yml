@@ -22,8 +22,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - name: Test du bureau et consommation
-        run: ./scripts/smoke.ps1
       - name: Installeurs EXE et MSI, archive portable
         shell: pwsh
         run: |
@@ -62,6 +60,8 @@ jobs:
           if ($install.ExitCode -ne 0 -or !(Test-Path $exe)) { throw "Installation MSI ($($install.ExitCode))" }
           $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru -Wait
           if ($remove.ExitCode -ne 0 -or (Test-Path $exe)) { throw "Désinstallation MSI ($($remove.ExitCode))" }
+      - name: Test du bureau et consommation
+        run: ./scripts/smoke.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: windows

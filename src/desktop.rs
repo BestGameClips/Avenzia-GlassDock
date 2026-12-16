@@ -1153,7 +1153,22 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
     }
     result.unwrap_or_else(|| DefWindowProcW(h, msg, a, b))
 }
+fn enable_smoke_diagnostics() {
+    if env::var_os("AVENZIA_MOCK_SHELL").is_none() {
+        return;
+    }
+    if let Some(path) = env::var_os("AVENZIA_SMOKE_PANIC") {
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = fs::write(
+                &path,
+                format!("{info}\n{:?}", std::backtrace::Backtrace::force_capture()),
+            );
+        }));
+    }
+}
+
 pub unsafe fn run() {
+    enable_smoke_diagnostics();
     let args: Vec<_> = env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--watch") => {

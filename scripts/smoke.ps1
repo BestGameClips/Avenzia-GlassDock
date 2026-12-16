@@ -15,6 +15,7 @@ public class TrayTest {
 '@
 Add-Type -AssemblyName System.Windows.Forms
 $env:AVENZIA_MOCK_SHELL='1'
+$env:AVENZIA_SMOKE_PANIC=Join-Path $env:RUNNER_TEMP 'avenzia-panic.txt'
 $zero=[IntPtr]::Zero
 $tray=[TrayTest]::CreateWindowExW(128,'Static','AvenziaMockTray',0x10000000,0,0,10,10,$zero,$zero,$zero,$zero)
 if ($tray -eq $zero) { throw 'Mock tray creation failed' }
@@ -39,7 +40,9 @@ function Wait-Panel([string]$class, [string]$caption, [int]$child) {
   $present = $window -ne $zero
   $visible = $present -and [TrayTest]::IsWindowVisible($window)
   $p.Refresh()
-  throw "Panel $class control $child missing (present: $present, visible: $visible, dock exited: $($p.HasExited))"
+  $exit = if ($p.HasExited) { '0x{0:X8}' -f $p.ExitCode } else { 'running' }
+  if (Test-Path $env:AVENZIA_SMOKE_PANIC) { Get-Content $env:AVENZIA_SMOKE_PANIC | Write-Host }
+  throw "Panel $class control $child missing (present: $present, visible: $visible, dock: $exit)"
 }
 function Post-Dock([uint32]$message, [int]$parameter) {
   if (![TrayTest]::PostMessageW($dock,$message,[IntPtr]$parameter,$zero)) {
@@ -81,5 +84,5 @@ try {
 } finally {
   if ($p -and !$p.HasExited) {Stop-Process -Id $p.Id -Force}
   [void][TrayTest]::DestroyWindow($tray)
-  Remove-Item Env:AVENZIA_MOCK_SHELL
+  Remove-Item Env:AVENZIA_MOCK_SHELL, Env:AVENZIA_SMOKE_PANIC
 }
