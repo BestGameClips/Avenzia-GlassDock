@@ -78,7 +78,13 @@ try {
   [void][TrayTest]::PostMessageW($controls,0x0010,$zero,$zero)
   Post-Dock 0x8014 201
   $settings=Wait-Panel 'AvenziaGlassPanel' 'Avenzia · Panneau' 1
-  [void][TrayTest]::PostMessageW($settings,0x0010,$zero,$zero)
+  foreach ($id in @(216,217)) {
+    if ([TrayTest]::GetDlgItem($settings,$id) -eq $zero) { throw "Missing setting $id" }
+  }
+  Post-Dock 0x8014 218
+  $live=Wait-Panel 'AvenziaGlassPanel' 'Avenzia · Panneau' 205
+  [void][TrayTest]::PostMessageW($live,0x0010,$zero,$zero)
+  'Live panel and refraction and audio settings OK'
   'App launcher, Control Center and settings are shown'
   $start=$p.TotalProcessorTime
   Start-Sleep -Seconds 5

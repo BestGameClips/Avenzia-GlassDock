@@ -1,7 +1,9 @@
+mod activity;
 mod apps;
 mod dashboard;
 mod display;
 mod glass;
+mod lens;
 mod panels;
 mod update;
 
@@ -204,6 +206,8 @@ struct Dock {
     date: String,
     live: String,
     next_media: Instant,
+    next_activity: Instant,
+    badge: String,
     composed: bool,
     screen: display::Screen,
     display_count: usize,
@@ -410,6 +414,23 @@ impl Dock {
                 live = format!("{:02}:{:02}", sec / 60, sec % 60);
             }
         }
+        let mut badge = String::new();
+        if !self.s.private && !game && !self.smoke {
+            if now_instant >= self.next_activity {
+                activity::request();
+                self.next_activity = now_instant + Duration::from_secs(3);
+            }
+            let state = activity::current();
+            if state.voice.is_some() {
+                badge = "Discord".into();
+            } else if let Some((_, level)) = state.battery {
+                badge = format!("{level} %");
+            }
+        }
+        if self.badge != badge {
+            self.badge = badge;
+            self.redraw();
+        }
         if self.clock != label || self.date != date || self.live != live {
             self.clock = label;
             self.date = date;
@@ -448,6 +469,12 @@ impl Dock {
         }
         self.hidden = self.s.auto && self.hover < 0 && !dashboard::visible() && !panels::visible();
         self.layout();
+        if self.refracts() {
+            self.redraw();
+        }
+    }
+    fn refracts(&self) -> bool {
+        !self.s.opaque && !self.s.flat && !self.hidden && !self.game
     }
     unsafe fn paint(&self) {
         use glass::{area, fill, font, label, rounded, surface, Palette};
@@ -514,6 +541,20 @@ impl Dock {
                 self.composed,
             );
         }
+        if self.refracts() {
+            if self.s.wide {
+                lens::draw(buffer, self, &[area(0, 0, width, height)]);
+            } else {
+                lens::draw(
+                    buffer,
+                    self,
+                    &[
+                        area(0, 0, lx + self.live_width(), height),
+                        area(main, 0, width - main, height),
+                    ],
+                );
+            }
+        }
         let dial = c * 42 / 100;
         rounded(
             buffer,
@@ -540,13 +581,28 @@ impl Dock {
         );
         label(
             buffer,
-            area(lx + c * 63 / 100, 0, c * 82 / 100, height),
+            area(
+                lx + c * 63 / 100,
+                if self.badge.is_empty() { 0 } else { -c / 8 },
+                c * 82 / 100,
+                height,
+            ),
             &self.live,
             small,
             p.text,
             DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
+        if !self.badge.is_empty() {
+            label(
+                buffer,
+                area(lx + c * 63 / 100, c / 8, c * 82 / 100, height),
+                &self.badge,
+                small,
+                p.accent,
+                DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
         for i in (0..self.count()).filter(|&i| i != live) {
             let x = self.cell_x(i);
             let cx = x + c / 2;
@@ -1008,9 +1064,22 @@ impl Dock {
             5 => &mut s.auto,
             6 => &mut s.top,
             7 => &mut s.wide,
-            _ => &mut s.still,
+            8 => &mut s.still,
+            216 => &mut s.flat,
+            217 => &mut s.private,
+            _ => return,
         };
         *f = !*f;
+        if id == 216 && s.opaque {
+            s.flat = false;
+        }
+        if id == 216 && !s.flat {
+            s.opaque = false;
+        }
+        if id == 217 {
+            self.badge.clear();
+            self.next_activity = Instant::now();
+        }
         if !self.hot {
             self.s.native = true
         }
@@ -1274,6 +1343,8 @@ pub unsafe fn run() {
         date: String::new(),
         live: "Musique".into(),
         next_media: Instant::now(),
+        next_activity: Instant::now(),
+        badge: String::new(),
         composed,
         screen: display::screens().remove(0),
         display_count: 1,

@@ -33,6 +33,7 @@ const SHUTDOWN: usize = 213;
 const RESTART: usize = 214;
 const POWER_SETTINGS: usize = 215;
 const FIRST_MIX_CHANNEL: usize = 300;
+const OPEN_LIVE: usize = 218;
 const PANEL: &str = "AvenziaGlassPanel";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,6 +60,7 @@ struct View {
     cpu: Option<u64>,
     elapsed: Option<Instant>,
     timer: Option<Instant>,
+    private: bool,
 }
 
 thread_local! {
@@ -379,6 +381,30 @@ unsafe fn paint(h: HWND, v: &View) {
                 .unwrap_or_else(|| "Chronomètre prêt".into());
             label(dc, at(20, 183, 160, 25), &timer, regular, p.text, row);
             label(dc, at(20, 211, 304, 25), &chrono, regular, p.muted, row);
+            if v.private {
+                label(
+                    dc,
+                    at(20, 350, 304, 26),
+                    "Suivi audio désactivé",
+                    regular,
+                    p.muted,
+                    row,
+                );
+            } else {
+                let state = activity::current();
+                let voice = state
+                    .voice
+                    .map(|since| {
+                        format!("Discord · Micro actif  {}", duration_text(since.elapsed()))
+                    })
+                    .unwrap_or_else(|| "Discord · Micro non détecté".into());
+                label(dc, at(20, 344, 305, 26), &voice, regular, p.text, row);
+                let battery = state
+                    .battery
+                    .map(|(name, level)| format!("{level} %  ·  {name}"))
+                    .unwrap_or_else(|| "Audio Bluetooth · Batterie indisponible".into());
+                label(dc, at(20, 371, 305, 26), &battery, regular, p.muted, row);
+            }
         }
         Page::Mixer => {
             MIXER.with(|channels| {
@@ -570,10 +596,10 @@ pub(super) unsafe fn show(d: &Dock, page: Page) {
     let bounds = d.screen.bounds;
     let units = match page {
         Page::Control => 326,
-        Page::Live => 349,
+        Page::Live => 455,
         Page::Mixer => 361,
         Page::Power => 181,
-        Page::Settings => 345,
+        Page::Settings => 363,
         Page::Welcome => 253,
     };
     let dpi = (d.screen.dpi as i32)
@@ -597,6 +623,7 @@ pub(super) unsafe fn show(d: &Dock, page: Page) {
             cpu: None,
             elapsed: d.stopwatch,
             timer: d.deadline,
+            private: d.s.private,
         })
     });
     let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, scale(36), scale(36));
@@ -661,6 +688,8 @@ pub(super) unsafe fn show(d: &Dock, page: Page) {
                 297,
                 310,
             );
+            button(14, "Bluetooth", 17, 403, 145);
+            button(OPEN_SETTINGS, "Réglages", 172, 403, 155);
             request_media();
         }
         Page::Mixer => {
@@ -731,6 +760,28 @@ pub(super) unsafe fn show(d: &Dock, page: Page) {
                 196,
             );
             button(OPEN_CONTROL, "Commandes", 224, 264, 103);
+            button(
+                216,
+                if d.s.flat || d.s.opaque {
+                    "Activer le verre"
+                } else {
+                    "✓  Réfraction"
+                },
+                17,
+                310,
+                154,
+            );
+            button(
+                217,
+                if d.s.private {
+                    "Activer le suivi audio"
+                } else {
+                    "✓  Suivi audio"
+                },
+                173,
+                310,
+                154,
+            );
         }
         Page::Welcome => {
             button(WELCOME_DONE, "Commencer", 17, 195, 141);
@@ -783,6 +834,7 @@ impl Dock {
                 show(self, Page::Settings);
             }
             OPEN_CONTROL => show(self, Page::Control),
+            OPEN_LIVE => show(self, Page::Live),
             WELCOME_DONE | CLOSE => {
                 if page == Some(Page::Welcome) {
                     self.s.welcomed = true;
@@ -796,7 +848,7 @@ impl Dock {
                 self.save();
                 show(self, Page::Settings);
             }
-            1..=8 => {
+            1..=8 | 216 | 217 => {
                 self.setting(action);
                 show(self, Page::Settings);
             }

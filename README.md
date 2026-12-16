@@ -31,6 +31,19 @@ Le centre de contrôle ouvre les commandes de Windows pour le réseau, le Blueto
 
 Le regroupement fonctionne pour les fenêtres dont Avenzia peut identifier l’exécutable. Certains raccourcis, applications empaquetées et processus inaccessibles peuvent garder une icône distincte. Si une application manque, clic droit sur le dock → **Toutes les applications** ouvre la liste Windows. **Rechercher dans Windows** ouvre la recherche système, qui couvre aussi les fichiers.
 
+## Verre et activité audio
+
+Dans **Réglages**, **Réfraction** active une déformation des pixels le long des bords supérieur et inférieur du dock et de sa capsule. La courbure suit la loi de Snell avec un indice de 1,49. Le centre conserve l’acrylique Windows ou son dégradé de secours. Le fond opaque désactive la réfraction.
+
+Le rendu lit localement deux bandes du bureau juste à côté du dock, de 48 pixels de haut au maximum. Ces pixels sont traités en mémoire et libérés après le dessin. Le rendu se renouvelle chaque seconde et lors des animations. Le masquage et le mode plein écran suspendent cet effet.
+
+**Suivi audio** active deux indicateurs locaux. Cliquer sur la capsule pour les consulter ensemble.
+
+- **Discord** affiche la durée depuis la détection d’une session micro active de Discord, PTB, Canary ou Development. La détection vérifie les sessions Windows toutes les trois secondes. Un test micro peut aussi activer l’indicateur. Le navigateur, l’identité des interlocuteurs et le statut exact de l’appel échappent à cette détection.
+- **Écouteurs** affiche le nom et le pourcentage du premier périphérique Bluetooth dont Windows fournit le niveau de batterie et qui partage l’identifiant matériel d’une sortie audio active. Le relevé se renouvelle environ toutes les 30 secondes. Certains pilotes omettent ces données. Le bouton Bluetooth ouvre les réglages Windows.
+
+Les deux options sont actives par défaut et se désactivent indépendamment. Le suivi consulte les métadonnées des sessions Windows sans lire le flux du microphone ni se connecter à Discord.
+
 ## Dépannage
 
 1. **Barre absente** — appuyer sur Ctrl + Alt + T. Si le dock répond, choisir également Quitter et restaurer Windows dans son menu.
@@ -49,7 +62,7 @@ Le surveillant est une seconde instance du même exécutable. Il attend sur un h
 
 ## Performances et confidentialité
 
-Rendu Win32 avec double tampon GDI et fond acrylique DWM quand Windows le permet. Les icônes sont conservées en mémoire. Le dock surveille les fenêtres environ une fois par seconde et suspend les mises à jour des icônes lorsqu’une application est en plein écran sur son écran. Aucun compte, télémétrie, capture d’écran ou lecture du presse-papiers. Les fenêtres sont énumérées localement. Les liens d’aide et de mise à jour ouvrent GitHub dans le navigateur à la demande. N’épingler que des raccourcis de confiance.
+Rendu Win32 avec double tampon GDI et fond acrylique DWM quand Windows le permet. Les icônes sont conservées en mémoire. Le dock surveille les fenêtres environ une fois par seconde et suspend les mises à jour des icônes lorsqu’une application est en plein écran sur son écran. Aucun compte, envoi d’image, télémétrie ou lecture du presse-papiers. Les fenêtres sont énumérées localement. Les liens d’aide et de mise à jour ouvrent GitHub dans le navigateur à la demande. N’épingler que des raccourcis de confiance.
 
 ## Compilation et mises à jour
 
@@ -59,6 +72,6 @@ Pour une nouvelle release, augmenter la version numérique dans Cargo.toml, actu
 
 ## Limites de cette version
 
-Le matériau acrylique vient de Windows. La réfraction optique de Liquid Glass sous macOS, une instance du dock par écran, les widgets Discord et écouteurs, les pochettes animées, la recherche de fichiers intégrée et les mises à jour en arrière-plan restent à implémenter. Un dock peut être placé sur l’écran choisi. Le raccourci Ctrl + Alt + D permet d’ouvrir le lanceur sans intercepter la touche Windows.
+Le matériau acrylique vient de Windows. La réfraction sur toute la surface, une instance du dock par écran, les commandes d’appel Discord, les niveaux séparés gauche, droite et boîtier, les pochettes animées, la recherche de fichiers intégrée et les mises à jour en arrière-plan restent à implémenter. Un dock peut être placé sur l’écran choisi. Le raccourci Ctrl + Alt + D permet d’ouvrir le lanceur sans intercepter la touche Windows.
 
 Les tests Actions utilisent un bureau de test et une barre factice. La composition visuelle, le plein écran, la récupération d’Explorer et les changements d’écran ou de DPI restent à vérifier sur des PC Windows 10 et 11.

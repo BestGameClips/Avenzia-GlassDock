@@ -23,10 +23,12 @@ struct Settings {
     pins: Vec<String>,
     display: u8,
     welcomed: bool,
+    flat: bool,
+    private: bool,
 }
 impl Settings {
     fn encode(&self) -> String {
-        let mut s = String::from("AD2 ");
+        let mut s = String::from("AD3 ");
         for flag in [
             self.native,
             self.light,
@@ -36,6 +38,8 @@ impl Settings {
             self.top,
             self.wide,
             self.still,
+            self.flat,
+            self.private,
         ] {
             s.push(if flag { '1' } else { '0' })
         }
@@ -53,7 +57,7 @@ impl Settings {
         let flags = header.next()?.as_bytes();
         let (display, welcomed) = match kind {
             "AD1" => (0, true),
-            "AD2" => (
+            "AD2" | "AD3" => (
                 header.next()?.parse().ok()?,
                 match header.next()? {
                     "0" => false,
@@ -66,7 +70,9 @@ impl Settings {
         if header.next().is_some() {
             return None;
         }
-        if flags.len() != 8 || flags.iter().any(|b| !matches!(b, b'0' | b'1')) {
+        if flags.len() != (if kind == "AD3" { 10 } else { 8 })
+            || flags.iter().any(|b| !matches!(b, b'0' | b'1'))
+        {
             return None;
         }
         let f = |i: usize| flags[i] == b'1';
@@ -79,6 +85,8 @@ impl Settings {
             top: f(5),
             wide: f(6),
             still: f(7),
+            flat: kind == "AD3" && f(8),
+            private: kind == "AD3" && f(9),
             display,
             welcomed,
             pins: lines
@@ -127,6 +135,8 @@ mod tests {
         let a = Settings {
             native: true,
             top: true,
+            flat: true,
+            private: true,
             display: 2,
             welcomed: true,
             auto: true,
@@ -137,6 +147,9 @@ mod tests {
     }
     #[test]
     fn migrates_existing_configuration() {
+        let old = Settings::parse("AD2 10100000 2 1").unwrap();
+        assert!(old.native && old.opaque && old.welcomed && old.display == 2);
+        assert!(!old.flat && !old.private);
         let s = Settings::parse("AD1 10000000\nC:\\Test.exe").unwrap();
         assert!(s.native && s.welcomed);
         assert_eq!(s.display, 0);
